@@ -1,16 +1,16 @@
-# Graph Report - spotline  (2026-11-09)
+# Graph Report - spotline  (2026-12-24)
 
 ## Corpus Check
-- 64 files · ~62,892 words
+- 64 files · ~62,921 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 380 nodes · 816 edges · 42 communities (14 shown, 28 thin omitted)
+- 380 nodes · 821 edges · 42 communities (14 shown, 28 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 7 edges (avg confidence: 0.79)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `47380963`
+- Built from commit: `80d9a00c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -95,7 +95,7 @@ Nodes (33): FolderMember, InviteModalProps, MemberWithProfile, AudioSegmentBarPr
 
 ### Community 2 - "Dashboard & App Shell"
 Cohesion: 0.10
-Nodes (33): react, App(), useSafeAreaInsets(), useWindowSize(), AuthModal(), Dashboard(), DashboardProps, ProjectCard() (+25 more)
+Nodes (34): react, App(), useSafeAreaInsets(), useWindowSize(), AuthModal(), Dashboard(), DashboardProps, ProjectCard() (+26 more)
 
 ### Community 3 - "Project Documentation"
 Cohesion: 0.15
@@ -152,6 +152,6 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `Editor Panels & Modals` be split into smaller, more focused modules?**
   _Cohesion score 0.07972027972027972 - nodes in this community are weakly interconnected._
 - **Should `AI Formation Generation Logic` be split into smaller, more focused modules?**
-  _Cohesion score 0.07529411764705882 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07755102040816327 - nodes in this community are weakly interconnected._
 - **Should `Dashboard & App Shell` be split into smaller, more focused modules?**
-  _Cohesion score 0.1 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.0975609756097561 - nodes in this community are weakly interconnected._
