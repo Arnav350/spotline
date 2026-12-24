@@ -243,13 +243,14 @@ function schedulePathSave(performerId: string, toFormationId: string, cpDx: numb
 // cap, a plain .select('*').in('formation_id', ids) silently comes back truncated — some rows
 // just missing, with no error — which is what made performers vanish or flicker only on
 // larger shows. Page with .range() so everything actually gets fetched.
-async function fetchAllByFormationIds<T>(table: string, formationIds: string[]): Promise<T[]> {
+// Order by id so rows keep a stable position across pages and none are skipped or repeated.
+export async function fetchAllByFormationIds<T>(table: string, formationIds: string[]): Promise<T[]> {
   if (formationIds.length === 0) return [];
   const PAGE_SIZE = 1000;
   const rows: T[] = [];
   let from = 0;
   while (true) {
-    const { data, error } = await supabase.from(table).select('*').in('formation_id', formationIds).range(from, from + PAGE_SIZE - 1);
+    const { data, error } = await supabase.from(table).select('*').in('formation_id', formationIds).order('id').range(from, from + PAGE_SIZE - 1);
     if (error || !data) break;
     rows.push(...(data as T[]));
     if (data.length < PAGE_SIZE) break;

@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured } from './supabase';
-import type { ShowWithRole, ShowFolderWithRole } from './types';
+import { fetchAllByFormationIds } from '../store/showStore';
+import type { PerformerPosition, PropPosition, ShowWithRole, ShowFolderWithRole } from './types';
 
 export interface PreviewItem {
   color: string;
@@ -192,12 +193,10 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
   (performerGroups || []).forEach((g: any) => { groupIdMap[g.id] = crypto.randomUUID(); });
 
   const formationIds = (formations || []).map((f: any) => f.id);
-  const [{ data: perfPositions }, { data: propPositions }] = formationIds.length
-    ? await Promise.all([
-        supabase.from('performer_positions').select('*').in('formation_id', formationIds),
-        supabase.from('prop_positions').select('*').in('formation_id', formationIds),
-      ])
-    : [{ data: [] }, { data: [] }];
+  const [perfPositions, propPositions] = await Promise.all([
+    fetchAllByFormationIds<PerformerPosition>('performer_positions', formationIds),
+    fetchAllByFormationIds<PropPosition>('prop_positions', formationIds),
+  ]);
 
   // Insert show and owner membership first so storage RLS (owner check) passes for the audio copy.
   // folder_id starts null so the caller's addShowToFolder() UPDATE is a real null -> folderId
@@ -262,13 +261,13 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
     newSegments.length ? supabase.from('audio_segments').insert(newSegments) : Promise.resolve(),
   ]);
 
-  const newPerfPositions = (perfPositions || []).map((pp: any) => ({
+  const newPerfPositions = perfPositions.map(pp => ({
     ...pp,
     id: crypto.randomUUID(),
     performer_id: performerIdMap[pp.performer_id],
     formation_id: formationIdMap[pp.formation_id],
   }));
-  const newPropPositions = (propPositions || []).map((pp: any) => ({
+  const newPropPositions = propPositions.map(pp => ({
     ...pp,
     id: crypto.randomUUID(),
     prop_id: propIdMap[pp.prop_id],
