@@ -11,6 +11,7 @@ import { SwapTools } from '../ui/SwapTools';
 import { CollapsibleSection } from '../ui/CollapsibleSection';
 import { FormationMetrics } from './FormationMetrics';
 import type { Shape } from '../../lib/types';
+import { compareFormations } from '../../lib/formationOrder';
 
 function NumericInput({ value, onChange, min, max, step = 0.5 }: { value: number; onChange: (n: number) => void; min?: number; max?: number; step?: number }) {
   const [local, setLocal] = useState(String(value));
@@ -201,7 +202,7 @@ export function FormationPanel({ onClose }: FormationPanelProps) {
   const easing: TransitionEasing = formation?.transition_easing ?? 'ease';
   const isMultiSelecting = selectedFormationIds.length > 1;
 
-  const sortedFormations = [...formations].sort((a, b) => a.order_index - b.order_index);
+  const sortedFormations = [...formations].sort(compareFormations);
   const activeIdx = sortedFormations.findIndex(f => f.id === activeFormationId);
   const prevFormation = activeIdx > 0 ? sortedFormations[activeIdx - 1] : null;
 

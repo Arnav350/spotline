@@ -5,6 +5,7 @@ import { useAuthStore } from '../store/authStore';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import InviteModal from './InviteModal';
+import HistoryMenu from './HistoryMenu';
 import { colorFromUserId } from '../lib/colors';
 
 function OnlineIndicator({ others, selfName, selfColor }: {
@@ -209,7 +210,7 @@ export default function TopBar({ onShowShortcuts, onBackToDashboard, compact }: 
     if (e.key === 'Escape') setEditingTitle(false);
   }
 
-  const canUndo = historyIndex > 0;
+  const canUndo = historyIndex >= 0;
   const canRedo = historyIndex < history.length - 1;
   const otherCollaborators = collaborators.filter(c => c.user_id !== localUserId);
 
@@ -332,6 +333,7 @@ export default function TopBar({ onShowShortcuts, onBackToDashboard, compact }: 
             <div style={{ display: 'flex', alignItems: 'center', gap: spacing.xxs }}>
               <button className="btn-icon" onClick={undo} disabled={!canUndo} title="Undo (⌘Z)"><Undo2 size={17} /></button>
               <button className="btn-icon" onClick={redo} disabled={!canRedo} title="Redo (⌘⇧Z)"><Redo2 size={17} /></button>
+              <HistoryMenu />
             </div>
           </>
         )}

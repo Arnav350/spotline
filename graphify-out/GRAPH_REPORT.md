@@ -1,16 +1,16 @@
-# Graph Report - spotline  (2026-12-24)
+# Graph Report - spotline  (2026-12-26)
 
 ## Corpus Check
-- 64 files · ~62,921 words
+- 70 files · ~70,269 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 380 nodes · 821 edges · 42 communities (14 shown, 28 thin omitted)
-- Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 7 edges (avg confidence: 0.79)
+- 456 nodes · 1092 edges · 45 communities (17 shown, 28 thin omitted)
+- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 17 edges (avg confidence: 0.78)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `80d9a00c`
+- Built from commit: `e8d579ff`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -19,12 +19,12 @@
 - [[_COMMUNITY_AI Formation Generation Logic|AI Formation Generation Logic]]
 - [[_COMMUNITY_Dashboard & App Shell|Dashboard & App Shell]]
 - [[_COMMUNITY_Project Documentation|Project Documentation]]
-- [[_COMMUNITY_Dev Tooling Config|Dev Tooling Config]]
+- [[_COMMUNITY_types.ts|types.ts]]
 - [[_COMMUNITY_3D Stage Canvas|3D Stage Canvas]]
 - [[_COMMUNITY_Core Dependencies|Core Dependencies]]
 - [[_COMMUNITY_TS Config (App)|TS Config (App)]]
 - [[_COMMUNITY_TS Config (Node)|TS Config (Node)]]
-- [[_COMMUNITY_AI Generation Serverless Function|AI Generation Serverless Function]]
+- [[_COMMUNITY_useShowStore|useShowStore]]
 - [[_COMMUNITY_TS Project References|TS Project References]]
 - [[_COMMUNITY_Favicon Icon|Favicon Icon]]
 - [[_COMMUNITY_Social Icon Set|Social Icon Set]]
@@ -33,7 +33,7 @@
 - [[_COMMUNITY_Vite Logo Asset|Vite Logo Asset]]
 - [[_COMMUNITY_FormationMetrics.tsx|FormationMetrics.tsx]]
 - [[_COMMUNITY_CLAUDE|CLAUDE.md]]
-- [[_COMMUNITY_useShowStore|useShowStore]]
+- [[_COMMUNITY_useAuthStore|useAuthStore]]
 - [[_COMMUNITY_3D perspective view with orbit controls|3D perspective view with orbit controls]]
 - [[_COMMUNITY_Auto-save to Supabase or localStorage (offline mode)|Auto-save to Supabase or localStorage (offline mode)]]
 - [[_COMMUNITY_Configurable stage (dimensions, divisions, subdivisions, unit)|Configurable stage (dimensions, divisions, subdivisions, unit)]]
@@ -55,26 +55,29 @@
 - [[_COMMUNITY_Web Audio API|Web Audio API]]
 - [[_COMMUNITY_Zustand (state management)|Zustand (state management)]]
 - [[_COMMUNITY_supabaseschema.sql|supabase/schema.sql]]
+- [[_COMMUNITY_showSync.ts|showSync.ts]]
+- [[_COMMUNITY_historySteps.ts|historySteps.ts]]
+- [[_COMMUNITY_publishSteps|publishSteps]]
 
 ## God Nodes (most connected - your core abstractions)
-1. `useShowStore` - 49 edges
-2. `colors` - 29 edges
-3. `fontSize` - 26 edges
-4. `radius` - 25 edges
-5. `spacing` - 24 edges
-6. `fontWeight` - 19 edges
-7. `compilerOptions` - 17 edges
-8. `isSupabaseConfigured()` - 16 edges
-9. `compilerOptions` - 16 edges
-10. `ShowState` - 14 edges
+1. `useShowStore` - 51 edges
+2. `colors` - 32 edges
+3. `fontSize` - 29 edges
+4. `radius` - 28 edges
+5. `spacing` - 26 edges
+6. `fontWeight` - 22 edges
+7. `compareFormations()` - 18 edges
+8. `isSupabaseConfigured()` - 18 edges
+9. `ShowState` - 18 edges
+10. `compilerOptions` - 17 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `useWindowSize()` --indirect_call--> `handler()`  [INFERRED]
-  src/App.tsx → netlify/functions/generate-formation.ts
 - `OnlineIndicator()` --indirect_call--> `handler()`  [INFERRED]
   src/components/TopBar.tsx → netlify/functions/generate-formation.ts
 - `UserMenu()` --indirect_call--> `handler()`  [INFERRED]
   src/components/TopBar.tsx → netlify/functions/generate-formation.ts
+- `useWindowSize()` --indirect_call--> `handler()`  [INFERRED]
+  src/App.tsx → netlify/functions/generate-formation.ts
 - `Dashboard()` --references--> `react`  [EXTRACTED]
   src/components/Dashboard.tsx → package.json
 - `index.html (app entry HTML)` --conceptually_related_to--> `SPOTLINE`  [INFERRED]
@@ -83,35 +86,35 @@
 ## Import Cycles
 - None detected.
 
-## Communities (42 total, 28 thin omitted)
+## Communities (45 total, 28 thin omitted)
 
 ### Community 0 - "Editor Panels & Modals"
-Cohesion: 0.08
-Nodes (44): Tab, AIPanelProps, AudioPanel(), AudioPanelProps, CastPanel(), CastPanelProps, dragHandleStyle, deleteButtonStyle (+36 more)
+Cohesion: 0.07
+Nodes (59): Tab, ContextMenu, FormationTimeline(), HistoryMenu(), AudioPanel(), AudioPanelProps, SegmentRow(), CastPanel() (+51 more)
 
 ### Community 1 - "AI Formation Generation Logic"
-Cohesion: 0.08
-Nodes (33): FolderMember, InviteModalProps, MemberWithProfile, AudioSegmentBarProps, AIGenerationOptions, APP_COLORS, hungarian(), ArrayPatchEntry (+25 more)
+Cohesion: 0.09
+Nodes (33): APP_COLORS, hungarian(), ListKey, queueDelete(), HistorySnapshot, Shape, broadcast(), broadcastEdited() (+25 more)
 
 ### Community 2 - "Dashboard & App Shell"
-Cohesion: 0.10
-Nodes (34): react, App(), useSafeAreaInsets(), useWindowSize(), AuthModal(), Dashboard(), DashboardProps, ProjectCard() (+26 more)
+Cohesion: 0.09
+Nodes (39): react, AuthModal(), Dashboard(), DashboardProps, ProjectCard(), ProjectCardProps, SelectedView, SidebarItemProps (+31 more)
 
 ### Community 3 - "Project Documentation"
 Cohesion: 0.15
 Nodes (12): Google Fonts Inter, index.html (app entry HTML), #root div mount point, Spotline Formations (page title), Features, Keyboard Shortcuts, Quick Start (without Supabase), React 18 (+4 more)
 
-### Community 4 - "Dev Tooling Config"
-Cohesion: 0.07
-Nodes (26): devDependencies, autoprefixer, eslint, @eslint/js, eslint-plugin-react-hooks, eslint-plugin-react-refresh, globals, playwright (+18 more)
+### Community 4 - "types.ts"
+Cohesion: 0.13
+Nodes (26): AIPanel(), AIPanelProps, AudioSegmentBarProps, FormationBarProps, AIGeneratedPosition, AIGenerationOptions, AIGenerationResult, AIUsage (+18 more)
 
 ### Community 5 - "3D Stage Canvas"
 Cohesion: 0.13
 Nodes (17): SceneContent(), SceneContentProps, Stage3D(), CanvasProps, EMPTY_POINTS, StageCanvas(), useStageInteraction(), UseStageInteractionParams (+9 more)
 
 ### Community 6 - "Core Dependencies"
-Cohesion: 0.11
-Nodes (18): dependencies, @anthropic-ai/sdk, @hello-pangea/dnd, konva, lucide-react, @netlify/functions, react-colorful, react-dom (+10 more)
+Cohesion: 0.04
+Nodes (44): dependencies, @anthropic-ai/sdk, @hello-pangea/dnd, konva, lucide-react, @netlify/functions, react-colorful, react-dom (+36 more)
 
 ### Community 7 - "TS Config (App)"
 Cohesion: 0.11
@@ -121,37 +124,49 @@ Nodes (18): compilerOptions, allowImportingTsExtensions, erasableSyntaxOnly, jsx
 Cohesion: 0.11
 Nodes (17): compilerOptions, allowImportingTsExtensions, erasableSyntaxOnly, lib, module, moduleDetection, moduleResolution, noEmit (+9 more)
 
-### Community 9 - "AI Generation Serverless Function"
-Cohesion: 0.21
-Nodes (12): client, extractJsonArray(), GenerateRequest, getAuthToken(), getUsageCount(), handler(), PerformerInput, PositionInput (+4 more)
+### Community 9 - "useShowStore"
+Cohesion: 0.19
+Nodes (20): SwapTools(), EphemeralPayload, FormationUpsert, PathUpdate, PositionUpdate, PresencePayload, useRealtimeSync(), compareFormations() (+12 more)
 
 ### Community 18 - "FormationMetrics.tsx"
-Cohesion: 0.13
-Nodes (24): AIPanel(), describeBalance(), FormationMetrics(), MetricRow(), MetricStatus, statusIcon(), AIGeneratedPosition, AIGenerationResult (+16 more)
+Cohesion: 0.21
+Nodes (14): describeBalance(), FormationMetrics(), MetricRow(), MetricStatus, statusIcon(), orientation(), pathCrossingPairs(), PerformerPath (+6 more)
 
-### Community 20 - "useShowStore"
+### Community 20 - "useAuthStore"
 Cohesion: 0.14
-Nodes (19): ContextMenu, FormationTimeline(), SegmentRow(), AudioSegmentBar(), DragState, FormationBar(), FormationBarProps, TimelineControls() (+11 more)
+Nodes (17): client, extractJsonArray(), GenerateRequest, getAuthToken(), getUsageCount(), handler(), PerformerInput, PositionInput (+9 more)
+
+### Community 42 - "showSync.ts"
+Cohesion: 0.15
+Nodes (23): changedFields(), cloneRows(), forgetRows(), hasUnsaved(), LIST_KEYS, LIST_TABLES, noteDeleted(), noteLocalChange() (+15 more)
+
+### Community 43 - "historySteps.ts"
+Cohesion: 0.31
+Nodes (8): cancelsOut(), continuesTyping(), describeStep(), ListPatch, NOUNS, TYPED_FIELDS, typedField(), HistoryPatch
+
+### Community 44 - "publishSteps"
+Cohesion: 0.40
+Nodes (5): Ordered, reindexFormations(), applyArrayPatch(), applyOrderedPatch(), applyPatch()
 
 ## Knowledge Gaps
-- **162 isolated node(s):** `PerformerInput`, `PositionInput`, `GenerateRequest`, `PositionOutput`, `client` (+157 more)
+- **174 isolated node(s):** `PerformerInput`, `PositionInput`, `GenerateRequest`, `PositionOutput`, `client` (+169 more)
   These have ≤1 connection - possible missing edges or undocumented components.
 - **28 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `dependencies` connect `Core Dependencies` to `Dashboard & App Shell`, `Dev Tooling Config`?**
-  _High betweenness centrality (0.163) - this node is a cross-community bridge._
-- **Why does `Dashboard()` connect `Dashboard & App Shell` to `useShowStore`?**
-  _High betweenness centrality (0.161) - this node is a cross-community bridge._
+- **Why does `dependencies` connect `Core Dependencies` to `Dashboard & App Shell`?**
+  _High betweenness centrality (0.145) - this node is a cross-community bridge._
+- **Why does `Dashboard()` connect `Dashboard & App Shell` to `Editor Panels & Modals`?**
+  _High betweenness centrality (0.145) - this node is a cross-community bridge._
 - **Why does `react` connect `Dashboard & App Shell` to `Core Dependencies`?**
-  _High betweenness centrality (0.158) - this node is a cross-community bridge._
+  _High betweenness centrality (0.142) - this node is a cross-community bridge._
 - **What connects `PerformerInput`, `PositionInput`, `GenerateRequest` to the rest of the system?**
-  _163 weakly-connected nodes found - possible documentation gaps or missing edges._
+  _175 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Editor Panels & Modals` be split into smaller, more focused modules?**
-  _Cohesion score 0.07972027972027972 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06591760299625468 - nodes in this community are weakly interconnected._
 - **Should `AI Formation Generation Logic` be split into smaller, more focused modules?**
-  _Cohesion score 0.07755102040816327 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08961593172119488 - nodes in this community are weakly interconnected._
 - **Should `Dashboard & App Shell` be split into smaller, more focused modules?**
-  _Cohesion score 0.0975609756097561 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.09250693802035152 - nodes in this community are weakly interconnected._

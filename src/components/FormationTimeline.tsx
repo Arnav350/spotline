@@ -18,7 +18,7 @@ export default function FormationTimeline({ showAudioSegments = false }: { showA
   const {
     formations, activeFormationId,
     setActiveFormation, show,
-    audioSegments, selectedAudioSegmentId,
+    audioSegments, selectedAudioSegmentId, beginHistoryGroup,
     collaborators, localUserId,
     addFormation, addFormationAfter, deleteFormation,
     resetFormationToPrev,
@@ -439,6 +439,7 @@ export default function FormationTimeline({ showAudioSegments = false }: { showA
                   bpm={bpm}
                   onResizeStart={(_, segmentId, startX, startDur) => {
                     segDragRef.current = { segmentId, startX, startDur };
+                    beginHistoryGroup(); // the whole drag is one undo step
                   }}
                   onReorderStart={showAudioSegments ? handleSegReorderStart : undefined}
                   leftPadding={contentLeftPad}

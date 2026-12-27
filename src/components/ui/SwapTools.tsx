@@ -1,6 +1,7 @@
 import { ArrowLeftRight } from 'lucide-react';
 import { useShowStore } from '../../store/showStore';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
+import { compareFormations } from '../../lib/formationOrder';
 
 export function SwapTools() {
   const {
@@ -12,7 +13,7 @@ export function SwapTools() {
     .map(id => performers.find(p => p.id === id))
     .filter((p): p is NonNullable<typeof p> => !!p);
 
-  const sorted = [...formations].filter(f => f.order_index !== -1).sort((a, b) => a.order_index - b.order_index);
+  const sorted = [...formations].filter(f => f.order_index !== -1).sort(compareFormations);
   const startFormation = formations.find(f => f.order_index === -1);
   const ordered = startFormation ? [startFormation, ...sorted] : sorted;
 

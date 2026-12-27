@@ -186,6 +186,22 @@
     background: #6d28d9;
   }
 
+  .btn-danger {
+    background: #dc2626;
+    color: white;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 8px 14px;
+    border-radius: 3px;
+    border: none;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .btn-danger:hover {
+    background: #b91c1c;
+  }
+
   .btn-ghost {
     color: #aaa;
     font-size: 14px;
@@ -257,6 +273,17 @@
     background: rgba(239, 68, 68, 0.1);
     color: #ef4444;
   }
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+}
+
+@keyframes noticeDrop {
+  0%   { opacity: 0; transform: translateY(-24px) scale(0.96); }
+  70%  { opacity: 1; transform: translateY(4px) scale(1.02); }
+  100% { opacity: 1; transform: none; }
 }
 
 @keyframes slideInRight {

@@ -7,6 +7,7 @@ import { colors, fontSize, fontWeight, radius } from './lib/theme';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import TopBar from './components/TopBar';
+import { Notice } from './components/ui/Notice';
 import StageCanvas from './components/StageCanvas';
 import Stage3D from './components/Stage3D';
 import FormationTimeline from './components/FormationTimeline';
@@ -52,7 +53,7 @@ function useSafeAreaInsets() {
 
 
 export default function App() {
-  const { show, loadShow, loadPublicShow, isPublicView, isLoading, viewMode, formations, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, removeToast, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
+  const { show, loadShow, loadPublicShow, isPublicView, isLoading, viewMode, formations, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, removeToast, saveFailed, isSaving, persistAll, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
   const { session, loading: authLoading, initialize, user, profile } = useAuthStore();
   const { width, height } = useWindowSize();
   const safeArea = useSafeAreaInsets();
@@ -79,9 +80,15 @@ export default function App() {
     function onVisibilityChange() {
       if (document.visibilityState === 'hidden') flushPendingAutoSave();
     }
+    function onOnline() {
+      const { saveFailed, persistAll } = useShowStore.getState();
+      if (saveFailed) persistAll();
+    }
+    window.addEventListener('online', onOnline);
     window.addEventListener('pagehide', flushPendingAutoSave);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('pagehide', flushPendingAutoSave);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
@@ -280,7 +287,7 @@ export default function App() {
 
       {/* Toast notifications */}
       <div style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 999, display: 'flex', flexDirection: 'column', gap: 8, pointerEvents: 'none' }}>
-        {toasts.map(toast => (
+        {toasts.filter(t => !t.actions).map(toast => (
           <div
             key={toast.id}
             style={{
@@ -302,6 +309,34 @@ export default function App() {
               ×
             </button>
           </div>
+        ))}
+      </div>
+
+      {/* Notices that shouldn't be missed: large, and up until dealt with */}
+      <div role="alert" style={{ position: 'fixed', top: 64, left: sidebarWidth + 16, right: 16, zIndex: 1000, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>
+        {saveFailed && (
+          <Notice danger message="Some changes aren't saved yet. Keep this tab open while we keep trying.">
+            <button className="btn-danger" onClick={() => persistAll()} disabled={isSaving} style={{ whiteSpace: 'nowrap', minWidth: 92, opacity: isSaving ? 0.6 : 1 }}>
+              {isSaving ? 'Saving…' : 'Try again'}
+            </button>
+          </Notice>
+        )}
+        {toasts.filter(t => t.actions).map(toast => (
+          <Notice key={toast.id} message={toast.message}>
+            {toast.actions!.map((action, i) => (
+              <button
+                key={action.label}
+                className={i === 0 ? 'btn-primary' : 'btn-ghost'}
+                onClick={() => { action.run(); removeToast(toast.id); }}
+                style={{ whiteSpace: 'nowrap', ...(i > 0 && { border: `1px solid ${colors.borderStrong}`, color: colors.text, padding: '7px 12px' }) }}
+              >
+                {action.label}
+              </button>
+            ))}
+            <button className="btn-ghost" aria-label="Close" onClick={() => removeToast(toast.id)} style={{ padding: '4px 8px', fontSize: 26, lineHeight: 1 }}>
+              ×
+            </button>
+          </Notice>
         ))}
       </div>
 
