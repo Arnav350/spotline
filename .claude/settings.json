@@ -7,7 +7,14 @@
       "Bash(grep -nA22 \"^export interface P.*Position\" src/lib/types.ts)",
       "Bash(echo \"tsc exit $?\")",
       "Bash(grep -rnE -A4 \"\\\\.from\\\\\\('[a-z_]+'\\\\\\)\\\\s*$\" src)",
-      "Bash(grep -v \"^--$\")"
+      "Bash(grep -v \"^--$\")",
+      "Bash(lsof -iTCP:5199 -sTCP:LISTEN)",
+      "Bash(sed -i '' 's/setDefaultTimeout\\(5000\\); p.on/setDefaultTimeout\\(8000\\); p.setDefaultNavigationTimeout\\(30000\\); p.on/' oldshow.mjs)",
+      "Bash(time node oldshow.mjs 5198 songbase_b)",
+      "Bash(node cmp.mjs songbase_a songbase_b)",
+      "Bash(python3 /private/tmp/claude-501/s/600692660774/scratchpad/apply_tl.py)",
+      "Bash(node oldshow.mjs 5199 songnew_a)",
+      "Bash(node cmp.mjs songbase_a songnew_a)"
     ]
   }
 }

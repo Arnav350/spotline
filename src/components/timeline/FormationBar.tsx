@@ -15,8 +15,12 @@ export interface DragState {
 interface FormationBarProps {
   formation: Formation;
   index: number;
-  startTime: number;
-  effectivePPS: number;
+  // Where the visible part begins and ends, in pixels.
+  left: number;
+  right: number;
+  // How much of that the transition covers, in pixels.
+  transitionWidth: number;
+  songColor?: string;
   isActive: boolean;
   isSelected?: boolean;
   isHovered: boolean;
@@ -29,16 +33,15 @@ interface FormationBarProps {
   onTransResizeStart?: (e: React.MouseEvent, state: DragState) => void;
   onReorderStart?: (e: React.MouseEvent, formationId: string, origIndex: number) => void;
   onContextMenu?: (e: React.MouseEvent, formationId: string) => void;
-  // Overrides the default left padding — wider when a starting formation (see
-  // addStartFormation) reserves extra gutter space at the very start of the timeline.
-  leftPadding?: number;
 }
 
 export function FormationBar({
   formation,
   index,
-  startTime,
-  effectivePPS,
+  left: barLeft,
+  right,
+  transitionWidth,
+  songColor,
   isActive,
   isSelected = false,
   isHovered,
@@ -51,13 +54,12 @@ export function FormationBar({
   onTransResizeStart,
   onReorderStart,
   onContextMenu,
-  leftPadding = 12, // LEFT_PADDING
 }: FormationBarProps) {
   const gap = index === 0 ? 0 : BAR_GAP;
-  const left = leftPadding + startTime * effectivePPS + gap;
-  const width = Math.max(20, formation.duration * effectivePPS - gap);
+  const left = barLeft + gap;
+  const width = Math.max(20, right - left);
   // transWidth capped at width - HANDLE_WIDTH - 3 so the trans handle never overlaps the dur handle.
-  const transWidth = Math.min(width - HANDLE_WIDTH - 3, Math.max(0, formation.transition_duration * effectivePPS - gap));
+  const transWidth = Math.min(width - HANDLE_WIDTH - 3, Math.max(0, transitionWidth - gap));
 
   const durationLabel = bpm && bpm > 0
     ? `${Math.round(formation.duration * bpm / 60)}ct`
@@ -84,6 +86,10 @@ export function FormationBar({
       onMouseEnter={() => onHoverChange(formation.id)}
       onMouseLeave={() => onHoverChange(null)}
     >
+      {songColor && (
+        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: songColor, borderRadius: '2px 2px 0 0', pointerEvents: 'none' }} />
+      )}
+
       {/* Grip handle */}
       <div
         style={{

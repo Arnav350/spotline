@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Upload, X, Volume2, VolumeX, Plus, Music2 } from 'lucide-react';
 import { useShowStore } from '../../store/showStore';
+import { bpmAt } from '../../lib/songs';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
 
@@ -9,7 +10,7 @@ interface AudioPanelProps {
 }
 
 function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: boolean }) {
-  const { audioSegments, show, updateAudioSegment, deleteAudioSegment, setSelectedAudioSegment } = useShowStore();
+  const { audioSegments, songs, show, updateAudioSegment, deleteAudioSegment, setSelectedAudioSegment } = useShowStore();
   const seg = audioSegments.find(s => s.id === segmentId);
   const [editing, setEditing] = useState(false);
   const [nameVal, setNameVal] = useState(seg?.name ?? '');
@@ -17,8 +18,9 @@ function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: 
 
   if (!seg) return null;
 
-  const bpm = show?.bpm;
-  const durationLabel = bpm && bpm > 0
+  const startsAt = audioSegments.filter(s => s.order_index < seg.order_index).reduce((t, s) => t + s.duration, 0);
+  const bpm = bpmAt(songs, show?.bpm, startsAt);
+  const durationLabel = bpm
     ? `${Math.round(seg.duration * bpm / 60)} beats`
     : `${seg.duration.toFixed(1)}s`;
 

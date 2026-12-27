@@ -9,6 +9,7 @@ const NOUNS = [
   ['performers', 'performer'],
   ['props', 'prop'],
   ['audioSegments', 'segment'],
+  ['songs', 'song'],
 ] as const;
 
 // What a step did, in words. `before` and `after` are the show on either side of it.
@@ -58,6 +59,8 @@ export function describeStep(
       return group ? `Put ${what} in ${nameOf(group)}` : `Took ${what} out of its group`;
     }
     if (has('notes')) return `Edited notes for ${what}`;
+    if (has('start_time')) return `Moved ${what}`;
+    if (has('bpm')) return `Changed BPM of ${what}`;
     if (has('duration')) return `Changed length of ${what}`;
     if (has('transition_duration')) return `Changed transition time of ${what}`;
     if (has('transition_easing')) return `Changed easing of ${what}`;

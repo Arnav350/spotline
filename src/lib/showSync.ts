@@ -1,5 +1,5 @@
 import { supabase, supabaseOnExit } from './supabase';
-import type { AudioSegment, Formation, Performer, PerformerGroup, PerformerPosition, Prop, PropPosition, Show } from './types';
+import type { AudioSegment, Formation, Performer, PerformerGroup, PerformerPosition, Prop, PropPosition, Show, Song } from './types';
 
 // Works out what this device has changed since the last load or save, and saves only that.
 // Saving the whole show instead would overwrite collaborators' newer edits with our older
@@ -12,6 +12,7 @@ export interface SharedData {
   props: Prop[];
   performerGroups: PerformerGroup[];
   audioSegments: AudioSegment[];
+  songs: Song[];
   performerPositions: Record<string, PerformerPosition>;
   propPositions: Record<string, PropPosition>;
   performerPaths: Record<string, { cpDx: number; cpDy: number }>;
@@ -23,6 +24,7 @@ const LIST_TABLES = {
   props: 'props',
   performerGroups: 'performer_groups',
   audioSegments: 'audio_segments',
+  songs: 'songs',
 } as const;
 export type ListKey = keyof typeof LIST_TABLES;
 type RowKey = ListKey | 'performerPositions' | 'propPositions';
@@ -217,7 +219,7 @@ export async function saveChanges(data: SharedData, exiting = false): Promise<bo
         forgetRows(key, ids);
       },
     )),
-    ...sendList('formations'), ...sendList('props'), ...sendList('performerGroups'), ...sendList('audioSegments'),
+    ...sendList('formations'), ...sendList('props'), ...sendList('performerGroups'), ...sendList('audioSegments'), ...sendList('songs'),
   ]);
   if (!exiting && inserts.performerGroups.length > 0) await first;
   const performers = Promise.all(sendList('performers'));

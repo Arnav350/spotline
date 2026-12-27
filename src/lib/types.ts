@@ -106,6 +106,16 @@ export interface AudioSegment {
   color: string;
 }
 
+// A named section of the show. Runs from start_time until the next song starts.
+export interface Song {
+  id: string;
+  show_id: string;
+  name: string;
+  start_time: number;
+  color: string;
+  bpm: number | null; // null = the show's BPM
+}
+
 export interface HistorySnapshot {
   performers: Performer[];
   props: Prop[];
@@ -115,6 +125,7 @@ export interface HistorySnapshot {
   performerPaths: Record<string, { cpDx: number; cpDy: number }>;
   performerGroups: PerformerGroup[];
   audioSegments: AudioSegment[];
+  songs: Song[];
 }
 
 // Non-null array patch entry: op distinguishes new items from updates to prevent
@@ -132,6 +143,7 @@ export interface HistoryPatch {
   performerPaths?: Record<string, { cpDx: number; cpDy: number } | null>;
   performerGroups?: Record<string, ArrayPatchEntry<PerformerGroup>>;
   audioSegments?: Record<string, ArrayPatchEntry<AudioSegment>>;
+  songs?: Record<string, ArrayPatchEntry<Song>>;
 }
 
 export interface HistoryEntry {

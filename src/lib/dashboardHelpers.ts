@@ -1,7 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import { compareFormations } from './formationOrder';
 import { fetchAllByFormationIds } from '../store/showStore';
-import type { PerformerPosition, PropPosition, ShowWithRole, ShowFolderWithRole } from './types';
+import type { PerformerPosition, PropPosition, Song, ShowWithRole, ShowFolderWithRole } from './types';
 
 export interface PreviewItem {
   color: string;
@@ -172,6 +172,7 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
     { data: props },
     { data: audioSegments },
     { data: performerGroups },
+    { data: songs },
   ] = await Promise.all([
     supabase.from('shows').select('*').eq('id', showId).single(),
     supabase.from('formations').select('*').eq('show_id', showId),
@@ -179,6 +180,7 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
     supabase.from('props').select('*').eq('show_id', showId),
     supabase.from('audio_segments').select('*').eq('show_id', showId),
     supabase.from('performer_groups').select('*').eq('show_id', showId),
+    supabase.from('songs').select('*').eq('show_id', showId),
   ]);
 
   if (!srcShow) return null;
@@ -251,6 +253,7 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
   const newPerformers = (performers || []).map((p: any) => ({ ...p, id: performerIdMap[p.id], show_id: newShowId, group_id: p.group_id ? (groupIdMap[p.group_id] ?? null) : null }));
   const newProps = (props || []).map((p: any) => ({ ...p, id: propIdMap[p.id], show_id: newShowId }));
   const newSegments = (audioSegments || []).map((s: any) => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
+  const newSongs = ((songs || []) as Song[]).map(s => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
 
   // Insert groups first — performers.group_id is a FK referencing performer_groups
   if (newGroups.length) await supabase.from('performer_groups').insert(newGroups);
@@ -260,6 +263,7 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
     newPerformers.length ? supabase.from('performers').insert(newPerformers) : Promise.resolve(),
     newProps.length ? supabase.from('props').insert(newProps) : Promise.resolve(),
     newSegments.length ? supabase.from('audio_segments').insert(newSegments) : Promise.resolve(),
+    newSongs.length ? supabase.from('songs').insert(newSongs) : Promise.resolve(),
   ]);
 
   const newPerfPositions = perfPositions.map(pp => ({

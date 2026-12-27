@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import { colors, fontSize, fontWeight } from '../../lib/theme';
-import { RULER_HEIGHT, BEAT_ROW_HEIGHT, LEFT_PADDING } from './constants';
+import type { BeatRegion, TimeScale } from '../../lib/songs';
+import { RULER_HEIGHT, BEAT_ROW_HEIGHT } from './constants';
 
 interface TimelineRulerProps {
   totalWidth: number;
-  effectivePPS: number;
-  bpm?: number;
+  scale: TimeScale;
+  // Beats are counted from the start of each region.
+  regions: BeatRegion[];
   maxRulerT: number;
   tickInterval: number;
   effectiveRulerHeight: number;
@@ -16,15 +18,12 @@ interface TimelineRulerProps {
   loopRange?: { start: number; end: number } | null;
   loopDraft?: { start: number; end: number } | null;
   loopEnabled?: boolean;
-  // Wider than the constant when a starting formation (see addStartFormation) reserves
-  // extra gutter space at the very start of the timeline.
-  leftPadding?: number;
 }
 
 export function TimelineRuler({
   totalWidth,
-  effectivePPS,
-  bpm,
+  scale,
+  regions,
   maxRulerT,
   tickInterval,
   effectiveRulerHeight,
@@ -32,13 +31,13 @@ export function TimelineRuler({
   loopRange,
   loopDraft,
   loopEnabled,
-  leftPadding = LEFT_PADDING,
 }: TimelineRulerProps) {
   const loop = loopDraft ?? loopRange;
   const secondTicks: ReactNode[] = [];
   for (let t = 0; t <= maxRulerT; t += tickInterval) {
+    if (scale.isFolded(t)) continue;
     const isMajor = Math.abs(t - Math.round(t)) < 0.01;
-    const left = leftPadding + t * effectivePPS;
+    const left = scale.timeToX(t);
     secondTicks.push(
       <div
         key={`s-${t}`}
@@ -63,17 +62,19 @@ export function TimelineRuler({
   }
 
   const beatTicks: ReactNode[] = [];
-  if (bpm && bpm > 0) {
-    const beatDur = 60 / bpm;
-    const beatCount = Math.ceil(maxRulerT / beatDur) + 1;
-    for (let b = 0; b <= beatCount; b++) {
-      const t = b * beatDur;
-      if (t > maxRulerT) break;
-      const left = leftPadding + t * effectivePPS;
+  regions.forEach((region, i) => {
+    if (!region.bpm || scale.isFolded(region.start)) return;
+    const beatDur = 60 / region.bpm;
+    const isLast = i === regions.length - 1;
+    for (let b = 0; ; b++) {
+      const t = region.start + b * beatDur;
+      // The next region draws the beat it starts on.
+      if (isLast ? t > maxRulerT : t > region.end - 0.01) break;
+      const left = scale.timeToX(t);
       const isMeasure = b % 4 === 0;
       beatTicks.push(
         <div
-          key={`beat-${b}`}
+          key={`beat-${i}-${b}`}
           style={{
             position: 'absolute',
             left,
@@ -94,7 +95,7 @@ export function TimelineRuler({
         </div>
       );
     }
-  }
+  });
 
   return (
     <div
@@ -114,9 +115,9 @@ export function TimelineRuler({
       {loop && (
         <div style={{
           position: 'absolute',
-          left: leftPadding + loop.start * effectivePPS,
+          left: scale.timeToX(loop.start),
           top: 0,
-          width: Math.max(1, (loop.end - loop.start) * effectivePPS),
+          width: Math.max(1, scale.timeToX(loop.end) - scale.timeToX(loop.start)),
           height: '100%',
           background: loopEnabled ? `${colors.accent}33` : `${colors.textGhost}26`,
           borderLeft: `2px solid ${loopEnabled ? colors.accent : colors.textGhost}`,
@@ -137,7 +138,7 @@ export function TimelineRuler({
         {secondTicks}
       </div>
 
-      {bpm && bpm > 0 && (
+      {regions.some(r => r.bpm) && (
         <div style={{
           position: 'absolute',
           top: RULER_HEIGHT,

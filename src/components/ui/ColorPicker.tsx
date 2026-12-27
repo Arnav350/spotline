@@ -10,9 +10,11 @@ const PRESET_COLORS = [
 interface ColorPickerProps {
   color: string;
   onChange: (color: string) => void;
+  compact?: boolean; // just the swatch
+  disabled?: boolean;
 }
 
-export function ColorPicker({ color, onChange }: ColorPickerProps) {
+export function ColorPicker({ color, onChange, compact = false, disabled = false }: ColorPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -33,7 +35,9 @@ export function ColorPicker({ color, onChange }: ColorPickerProps) {
   return (
     <div ref={rootRef} style={{ position: 'relative' }}>
       <button
-        style={{
+        disabled={disabled}
+        aria-label={compact ? 'Color' : undefined}
+        style={compact ? { display: 'flex', padding: spacing.xxs, background: 'none', border: 'none', cursor: disabled ? 'default' : 'pointer' } : {
           display: 'flex', alignItems: 'center', gap: spacing.sm, width: '100%',
           background: colors.bgPanel, border: `1px solid ${colors.borderSubtle}`,
           borderRadius: radius.sm, padding: spacing.sm, cursor: 'pointer',
@@ -44,9 +48,11 @@ export function ColorPicker({ color, onChange }: ColorPickerProps) {
         onClick={() => setOpen(!open)}
       >
         <div style={{ width: 16, height: 16, borderRadius: radius.xs, flexShrink: 0, background: color, border: '1px solid rgba(255,255,255,0.1)' }} />
-        <span style={{ fontSize: fontSize.md, color: colors.textSecondary, flex: 1, textAlign: 'left', fontFamily: 'monospace' }}>
-          {color.toUpperCase()}
-        </span>
+        {!compact && (
+          <span style={{ fontSize: fontSize.md, color: colors.textSecondary, flex: 1, textAlign: 'left', fontFamily: 'monospace' }}>
+            {color.toUpperCase()}
+          </span>
+        )}
       </button>
 
       {open && (

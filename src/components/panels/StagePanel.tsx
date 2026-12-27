@@ -200,7 +200,7 @@ function UnitSelect({ value, onChange }: { value: string; onChange: (v: string) 
 }
 
 export function StagePanel({ onClose }: StagePanelProps) {
-  const { show, updateStageConfig, updateShowBpm } = useShowStore();
+  const { show, songs, updateStageConfig, updateShowBpm } = useShowStore();
   const config = show?.stage_config ?? {
     width: 60, height: 40,
     divisionsX: 5, divisionsY: 5,
@@ -286,7 +286,7 @@ export function StagePanel({ onClose }: StagePanelProps) {
         </div>
 
         <div>
-          <label className="panel-label">BPM</label>
+          <label className="panel-label">{songs.length > 0 ? 'Default BPM' : 'BPM'}</label>
           <NumericInput
             value={show?.bpm ?? 0}
             onChange={v => updateShowBpm(v <= 0 ? undefined : v)}
