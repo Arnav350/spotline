@@ -15,8 +15,8 @@
     "semantic_hash": "f8ea390f65984b511eb78a8f9c48b362"
   },
   "src/App.tsx": {
-    "mtime": 1798340910.1807158,
-    "ast_hash": "f200e6049e952e5532b6587e1971bc75",
+    "mtime": 1798344299.5673792,
+    "ast_hash": "9f8046ebf6ebc131d05b126d0cc72f56",
     "semantic_hash": ""
   },
   "src/components/AuthModal.tsx": {
@@ -60,8 +60,8 @@
     "semantic_hash": ""
   },
   "src/components/TopBar.tsx": {
-    "mtime": 1798326860.0639222,
-    "ast_hash": "d5859d22d1bdae8dc7f4ae097523de04",
+    "mtime": 1798344574.307881,
+    "ast_hash": "8877277f7252602e9431a2e901cbd80e",
     "semantic_hash": ""
   },
   "src/components/panels/AIPanel.tsx": {
@@ -145,8 +145,8 @@
     "semantic_hash": ""
   },
   "src/hooks/useRealtimeSync.ts": {
-    "mtime": 1798327380.5611255,
-    "ast_hash": "08b5fef24be0e223cc37bd6fcb6f30fe",
+    "mtime": 1798341124.098874,
+    "ast_hash": "4e751106b48e928d03c69aa0f1d93811",
     "semantic_hash": ""
   },
   "src/hooks/useStageInteraction.ts": {
@@ -205,8 +205,8 @@
     "semantic_hash": "3df75d5b9fb390cd5299c96bdb6e1443"
   },
   "src/lib/types.ts": {
-    "mtime": 1798340910.1801193,
-    "ast_hash": "eb06b6541ae3acbf990a87d96d73ac14",
+    "mtime": 1798344574.3074937,
+    "ast_hash": "108c3b6dcd5e9532845baccf36c5fed9",
     "semantic_hash": ""
   },
   "src/main.tsx": {
@@ -220,8 +220,8 @@
     "semantic_hash": "a11c87c798f3a99c587f7d4270418c2e"
   },
   "src/store/showStore.ts": {
-    "mtime": 1798340910.1794538,
-    "ast_hash": "a61dd0f3aa2ff7c0bd9d16149732f87c",
+    "mtime": 1798344574.3099797,
+    "ast_hash": "74d17d66380ca62d5006bd0b9c5d7180",
     "semantic_hash": ""
   },
   "supabase/drop.sql": {
@@ -362,6 +362,16 @@
   "src/lib/showSync.ts": {
     "mtime": 1798327464.1917887,
     "ast_hash": "495ddd4d47dfdeb28cb97aafbfe51e7e",
+    "semantic_hash": ""
+  },
+  "src/components/HistoryMenu.tsx": {
+    "mtime": 1798344574.2824419,
+    "ast_hash": "9181afb6dbc416eacef1c5307ddd9966",
+    "semantic_hash": ""
+  },
+  "src/lib/historySteps.ts": {
+    "mtime": 1798344574.2792666,
+    "ast_hash": "70fc8c85d08d1c0e6dd3e6193804dbd5",
     "semantic_hash": ""
   }
 }

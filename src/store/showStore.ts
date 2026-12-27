@@ -27,6 +27,7 @@ import type { Ordered } from '../lib/formationOrder';
 import { APP_COLORS } from '../lib/colors';
 import { changedFields, hasUnsaved, noteLocalChange, noteRemoteChange, noteDatabaseRow, queueDelete, resetSaved, saveChanges, wasJustDeleted, withoutUnsaved, LIST_KEYS } from '../lib/showSync';
 import type { ListKey, SharedData } from '../lib/showSync';
+import { cancelsOut, continuesTyping, describeStep } from '../lib/historySteps';
 
 
 interface SpotlineClipboardItem {
@@ -97,11 +98,12 @@ interface ShowState {
   localUserName: string;
   localUserColor: string;
   currentUserRole: ShowMemberRole | null;
-  toasts: Array<{ id: string; message: string; type: 'info' | 'success' | 'warning' | 'error'; action?: ToastAction }>;
+  toasts: Array<{ id: string; message: string; type: 'info' | 'success' | 'warning' | 'error'; actions?: ToastAction[] }>;
   realtimeConnected: boolean;
   history: HistoryEntry[];
   historyIndex: number;
   isSaving: boolean;
+  saveFailed: boolean; // saving keeps failing, and there are changes only this tab has
 
   loadShow: (showId: string, opts?: { silent?: boolean }) => Promise<void>;
   createShow: () => Promise<string>;
@@ -184,6 +186,7 @@ interface ShowState {
 
   undo: () => void;
   redo: () => void;
+  jumpToHistory: (id: string | null) => void;
   captureSnapshot: () => void;
   pushHistory: () => void;
   beginHistoryGroup: () => void;
@@ -192,7 +195,7 @@ interface ShowState {
   uploadMusic: (file: File) => Promise<void>;
   removeMusic: () => void;
 
-  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', action?: ToastAction) => void;
+  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', actions?: ToastAction[]) => void;
   removeToast: (id: string) => void;
   setRealtimeConnected: (connected: boolean) => void;
   setCurrentUserRole: (role: ShowMemberRole | null) => void;
@@ -265,22 +268,30 @@ function enqueueSave(work: () => Promise<void>): Promise<void> {
 // Failed changes stay unsaved, so saving again retries them. A failure is often just a
 // collaborator's new formation not having reached the database yet.
 const MAX_SAVE_RETRIES = 5;
+const FAILING_RETRY_MS = 10_000;
 let failedSaves = 0;
+// A reload was put off because it would have replaced changes that aren't saved yet.
+let reloadOnceSaved = false;
+function resetSaveFailures() {
+  failedSaves = 0;
+  reloadOnceSaved = false;
+  if (useShowStore.getState().saveFailed) useShowStore.setState({ saveFailed: false });
+}
 function handleSaveResult(ok: boolean) {
   if (ok) {
-    failedSaves = 0;
+    const reload = reloadOnceSaved;
+    resetSaveFailures();
     // Something may have changed while that was saving, such as a collaborator putting back a
     // row we were deleting.
     const state = useShowStore.getState();
     if (!saveTimeout && hasUnsaved(state)) scheduleAutoSave(state);
+    if (reload && state.show) state.loadShow(state.show.id, { silent: true });
     return;
   }
   failedSaves++;
-  if (failedSaves <= MAX_SAVE_RETRIES) {
-    if (!saveTimeout) scheduleAutoSave(useShowStore.getState(), 2000);
-  } else if (failedSaves === MAX_SAVE_RETRIES + 1) {
-    useShowStore.getState().addToast("Some changes couldn't be saved. Check your connection.", 'error');
-  }
+  const failing = failedSaves > MAX_SAVE_RETRIES;
+  if (failing) useShowStore.setState({ saveFailed: true });
+  if (!saveTimeout) scheduleAutoSave(useShowStore.getState(), failing ? FAILING_RETRY_MS : 2000);
 }
 
 // Deletes rows already removed from the store: from the database on the next save, and from
@@ -798,8 +809,13 @@ function broadcastHistoryChanges(
 }
 
 // Tells collaborators which existing rows we've edited, so their undo doesn't delete our work.
-function broadcastEdited(patch: HistoryPatch) {
+function broadcastEdited(...patches: HistoryPatch[]) {
   const edited = new Set<string>();
+  patches.forEach(patch => collectEdited(patch, edited));
+  if (edited.size > 0) broadcast('Edited', [...edited]);
+}
+
+function collectEdited(patch: HistoryPatch, edited: Set<string>) {
   const inserted = new Set<string>();
   for (const key of ['formations', 'performers', 'props', 'performerGroups', 'audioSegments'] as const) {
     for (const [id, entry] of Object.entries(patch[key] ?? {})) {
@@ -812,7 +828,6 @@ function broadcastEdited(patch: HistoryPatch) {
   for (const p of Object.values(patch.performerPositions ?? {})) if (p) addRefs([p.performer_id, p.formation_id]);
   for (const p of Object.values(patch.propPositions ?? {})) if (p) addRefs([p.prop_id, p.formation_id]);
   for (const k of Object.keys(patch.performerPaths ?? {})) addRefs([k.substring(0, 36), k.substring(74, 110)]);
-  if (edited.size > 0) broadcast('Edited', [...edited]);
 }
 
 // Splits a patch in two: the parts matching `held` ("<key> <id> [field]"), and the rest.
@@ -907,23 +922,73 @@ function findConflicts(state: ShowState, patch: HistoryPatch, expected: HistoryP
   return { held, names: [...names] };
 }
 
-// Undo and redo, which differ only in direction.
-function stepHistory(get: () => ShowState, set: (changes: Partial<ShowState>) => void, direction: 'undo' | 'redo') {
+// An offer to force or skip a step only makes sense until something else happens.
+function dismissOffers(set: (update: (s: ShowState) => Partial<ShowState>) => void) {
+  set(s => s.toasts.some(t => t.actions) ? { toasts: s.toasts.filter(t => !t.actions) } : {});
+}
+
+type SetState = (changes: Partial<ShowState> | ((s: ShowState) => Partial<ShowState>)) => void;
+
+// Sends and saves everything undo or redo changed since `before`.
+function publishSteps(before: ShowState, after: ShowState, patches: HistoryPatch[]) {
+  broadcastHistoryChanges(before, after);
+  broadcastEdited(...patches);
+  LIST_KEYS.forEach(key => removeRows(key, removedIds(before, after, key)));
+  scheduleAutoSave(after);
+}
+
+// Undoes or redoes, in order, until the step with this id is the latest one in effect.
+function jumpHistory(get: () => ShowState, set: SetState, targetId: string | null) {
   if (historyGroupOpen) return;
+  const targetIndex = () => targetId === null ? -1 : get().history.map(e => e.id).lastIndexOf(targetId);
+  const start = get();
+  const undoing = targetIndex() < start.historyIndex;
+  const patches: HistoryPatch[] = [];
+  // Collaborators get one update for the whole jump. If it stops to ask, it carries on once answered.
+  for (;;) {
+    const { historyIndex } = get();
+    const target = targetIndex();
+    if (target < 0 && targetId !== null) break;
+    if (undoing ? historyIndex <= target : historyIndex >= target) break;
+    if (!stepHistory(get, set, undoing ? 'undo' : 'redo', { patches, resume: () => jumpHistory(get, set, targetId) })) break;
+  }
+  if (patches.length > 0) publishSteps(start, get(), patches);
+}
+
+// Undo and redo, which differ only in direction. Steps are always taken strictly in order: one that
+// would overwrite a collaborator's newer change stops here until the user forces or skips it.
+// Returns whether it got past the step. During a jump, `patches` collects what to send at the end.
+function stepHistory(get: () => ShowState, set: SetState, direction: 'undo' | 'redo', jump?: { patches: HistoryPatch[]; resume: () => void }): boolean {
+  if (historyGroupOpen) return false;
   const state = get();
   const undoing = direction === 'undo';
-  const index = undoing ? state.historyIndex : state.historyIndex + 1;
-  const entry = state.history[index];
-  if (!entry) return;
+  const history = [...state.history];
+  let historyIndex = state.historyIndex;
+  const nextIndex = () => undoing ? historyIndex : historyIndex + 1;
+  // A step the user skipped was passed without being applied, so passing back over it changes
+  // nothing: it just becomes an ordinary step again, in the same place.
+  const passSkipped = () => {
+    for (let i = nextIndex(); history[i]?.skipped; i = nextIndex()) {
+      history[i] = { ...history[i], skipped: undefined };
+      historyIndex += undoing ? -1 : 1;
+    }
+  };
 
-  function apply(patch: HistoryPatch, history: HistoryEntry[], historyIndex: number) {
+  dismissOffers(set);
+  passSkipped();
+  const index = nextIndex();
+  const entry = history[index];
+  if (!entry) {
+    set({ history, historyIndex });
+    return false;
+  }
+
+  function apply(patch: HistoryPatch, history: HistoryEntry[], historyIndex: number, patches?: HistoryPatch[]) {
     const before = get();
     const changes = sanitize(applyPatch(patch, before), before);
     set({ ...changes, ...fixSelection(before, changes), history, historyIndex });
-    broadcastHistoryChanges(before, changes);
-    broadcastEdited(patch);
-    LIST_KEYS.forEach(key => removeRows(key, removedIds(before, changes, key)));
-    scheduleAutoSave(get());
+    if (patches) patches.push(patch);
+    else publishSteps(before, get(), [patch]);
   }
 
   const [patch, opposite] = undoing ? [entry.reverse, entry.forward] : [entry.forward, entry.reverse];
@@ -931,46 +996,67 @@ function stepHistory(get: () => ShowState, set: (changes: Partial<ShowState>) =>
   const { held, names } = findConflicts(state, patch, opposite, undoing ? 0 : entry.undoneAt ?? 0);
   const { rest, taken } = splitPatch(patch, held);
 
-  // The held parts leave the history, so later undos and redos don't trip over them again.
-  const history = [...state.history];
+  // The held parts stay next in line, so the step isn't passed until the user decides.
+  const toEntry = (own: HistoryPatch, other: HistoryPatch): HistoryEntry =>
+    ({ id: entry.id, at: entry.at, label: entry.label, ...(undoing ? { reverse: own, forward: other } : { forward: own, reverse: other }) });
+  const oppositeParts = splitPatch(opposite, held);
   const isEmpty = isPatchEmpty(rest);
-  if (isEmpty) history.splice(index, 1);
-  else {
-    const restOpposite = splitPatch(opposite, held).rest;
-    history[index] = undoing
-      ? { reverse: rest, forward: restOpposite, undoneAt: Date.now() }
-      : { forward: rest, reverse: restOpposite };
+  const applied = isEmpty ? [] : [{ ...toEntry(rest, oppositeParts.rest), undoneAt: undoing ? Date.now() : undefined }];
+  const waiting = isPatchEmpty(taken) ? [] : [{ ...toEntry(taken, oppositeParts.taken), undoneAt: entry.undoneAt }];
+  if (applied.length > 0 && waiting.length > 0) {
+    applied[0].id = uuidv4();
+    for (const part of [applied[0], waiting[0]]) part.label = describeStep(part.forward, part.reverse, state, state);
   }
-  const historyIndex = undoing ? index - 1 : isEmpty ? state.historyIndex : index;
+  history.splice(index, 1, ...(undoing ? [...waiting, ...applied] : [...applied, ...waiting]));
+  if (undoing) historyIndex += waiting.length - 1;
+  else historyIndex += applied.length;
+  if (waiting.length === 0) passSkipped();
   if (isEmpty) set({ history, historyIndex });
-  else apply(rest, history, historyIndex);
-  if (names.length === 0) return;
+  else apply(rest, history, historyIndex, jump?.patches);
+  if (names.length === 0) return true;
 
-  const showId = state.show?.id;
   const listed = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
   const verb = undoing ? 'undone' : 'redone';
+  // Runs only while the held step is still the next one, so nothing can happen out of order.
+  const decide = (run: (now: ShowState, steps: HistoryEntry[], at: number) => void) => () => {
+    const now = get();
+    const at = undoing ? now.historyIndex : now.historyIndex + 1;
+    if (historyGroupOpen || now.history[at] !== waiting[0]) return;
+    run(now, [...now.history], at);
+    jump?.resume();
+  };
   get().addToast(
     names.length === 1
       ? `${listed} wasn't ${verb} because someone else has changed it since.`
       : `${listed} weren't ${verb} because someone else has changed them since.`,
     'info',
-    {
-      label: undoing ? 'Undo anyway' : 'Redo anyway',
-      run: () => {
-        const now = get();
-        if (now.show?.id !== showId || historyGroupOpen) return;
-        // Recorded so that redo (or undo, after "Redo anyway") brings their version back.
-        const before = snapshotState(now);
-        const after = { ...before, ...sanitize(applyPatch(taken, now), now) };
-        const there = computePatch(before, after), back = computePatch(after, before);
-        if (isPatchEmpty(there) && isPatchEmpty(back)) return;
-        const at = now.historyIndex + 1;
-        const steps = [...now.history];
-        steps.splice(at, 0, undoing ? { reverse: there, forward: back, undoneAt: Date.now() } : { forward: there, reverse: back });
-        apply(taken, steps, undoing ? now.historyIndex : at);
+    [
+      {
+        label: undoing ? 'Undo anyway' : 'Redo anyway',
+        run: decide((now, steps, at) => {
+          // Recorded so that redo (or undo, after "Redo anyway") brings their version back.
+          const before = snapshotState(now);
+          const after = { ...before, ...sanitize(applyPatch(taken, now), now) };
+          const there = computePatch(before, after), back = computePatch(after, before);
+          if (isPatchEmpty(there) && isPatchEmpty(back)) {
+            steps.splice(at, 1);
+            set({ history: steps, historyIndex: undoing ? at - 1 : now.historyIndex });
+            return;
+          }
+          steps[at] = { ...toEntry(there, back), undoneAt: undoing ? Date.now() : undefined };
+          apply(taken, steps, undoing ? at - 1 : at);
+        }),
       },
-    },
+      {
+        label: 'Skip',
+        run: decide((_now, steps, at) => {
+          steps[at] = { ...steps[at], skipped: true };
+          set({ history: steps, historyIndex: undoing ? at - 1 : at });
+        }),
+      },
+    ],
   );
+  return false;
 }
 
 export const useShowStore = create<ShowState & { persistAll: () => Promise<void> }>((set, get) => ({
@@ -1003,6 +1089,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   history: [],
   historyIndex: -1,
   isSaving: false,
+  saveFailed: false,
   pendingTransitionDuration: null,
   isPlaying: false,
   isAnimating: false,
@@ -1035,6 +1122,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
           currentUserRole: 'owner',
           history: [],
           historyIndex: -1,
+          toasts: get().toasts.filter(t => !t.actions),
           isLoading: false,
         });
       } else {
@@ -1114,8 +1202,17 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
       const resolvedShow = signedData?.signedUrl ? { ...show, music_url: signedData.signedUrl } as any : show;
 
-      // Edited while this was loading: save that, then load again.
-      if (silent && saveTimeout && failedSaves === 0) return await get().loadShow(showId, opts);
+      if (silent) {
+        if (get().show?.id !== showId) return;
+        // Changes not in what was just loaded: save them, then load again. If they can't be
+        // saved, keep them rather than replacing them, and load once they are.
+        if (hasUnsaved(get())) {
+          await get().persistAll();
+          if (failedSaves === 0) return await get().loadShow(showId, opts);
+          reloadOnceSaved = true;
+          return;
+        }
+      }
 
       const priorActiveId = get().activeFormationId;
       const stillValid = silent && priorActiveId && (formations || []).some(f => f.id === priorActiveId);
@@ -1134,9 +1231,11 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         currentUserRole,
         history: [],
         historyIndex: -1,
+        toasts: get().toasts.filter(t => !t.actions),
         isLoading: false,
       });
       resetSaved(get());
+      resetSaveFailures();
       editedByOthers.clear();
       changedByOthers.clear();
     } catch {
@@ -1216,9 +1315,11 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         isPublicView: true,
         history: [],
         historyIndex: -1,
+        toasts: get().toasts.filter(t => !t.actions),
         isLoading: false,
       });
       resetSaved(null);
+      resetSaveFailures();
     } catch {
       set({ isLoading: false });
     }
@@ -1262,8 +1363,10 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       selectedFormationIds: [],
       history: [],
       historyIndex: -1,
+      toasts: get().toasts.filter(t => !t.actions),
     });
     resetSaved(get());
+    resetSaveFailures();
     editedByOthers.clear();
     changedByOthers.clear();
     return id;
@@ -2658,15 +2761,30 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     // arrange/mirror/rotate tools etc. show up live for collaborators too, the same as a drag does.
     broadcastHistoryChanges(baseline, postSnapshot);
     broadcastEdited(forward);
-    const newHistory = state.history.slice(0, state.historyIndex + 1);
-    newHistory.push({ forward, reverse });
+    // A new change drops what was undone. Steps the user skipped undoing are still in effect, so they stay.
+    const newHistory = state.history
+      .filter((e, i) => (i <= state.historyIndex) !== !!e.skipped)
+      .map(e => e.skipped ? { ...e, skipped: undefined } : e);
+    const last = newHistory.at(-1);
+    if (state.historyIndex === state.history.length - 1 && continuesTyping(last, forward, reverse)) {
+      newHistory.pop();
+      if (!cancelsOut(forward, last!.reverse)) {
+        newHistory.push({ ...last!, forward, at: Date.now(), label: describeStep(forward, last!.reverse, baseline, postSnapshot) });
+      }
+    } else {
+      newHistory.push({ id: uuidv4(), at: Date.now(), label: describeStep(forward, reverse, baseline, postSnapshot), forward, reverse });
+    }
     if (newHistory.length > MAX_HISTORY) newHistory.shift();
     set({ history: newHistory, historyIndex: newHistory.length - 1 });
+    dismissOffers(set);
   },
 
-  undo: () => stepHistory(get, set, 'undo'),
+  undo: () => { stepHistory(get, set, 'undo'); },
 
-  redo: () => stepHistory(get, set, 'redo'),
+  redo: () => { stepHistory(get, set, 'redo'); },
+
+  // Goes to just after the given step, or to before all of them.
+  jumpToHistory: (id) => jumpHistory(get, set, id),
 
   uploadMusic: async (file: File) => {
     if (!file.type.startsWith('audio/')) {
@@ -2711,13 +2829,15 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     scheduleAutoSave(get());
   },
 
-  addToast: (message, type = 'info', action) => {
+  addToast: (message, type = 'info', actions) => {
     const id = uuidv4();
-    // Only the newest offer stays up, so its button is never ambiguous.
-    set(s => ({ toasts: [...(action ? s.toasts.filter(t => !t.action) : s.toasts), { id, message, type: type!, action }] }));
+    // Only the newest offer stays up, so its buttons are never ambiguous.
+    set(s => ({ toasts: [...(actions ? s.toasts.filter(t => !t.actions) : s.toasts), { id, message, type: type!, actions }] }));
+    // An offer waits for an answer.
+    if (actions) return;
     setTimeout(() => {
       set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
-    }, action ? 10_000 : 4000);
+    }, 4000);
   },
 
   removeToast: (id) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),

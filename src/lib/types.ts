@@ -135,9 +135,14 @@ export interface HistoryPatch {
 }
 
 export interface HistoryEntry {
+  id: string;
+  label: string; // what it did, for the history list
+  at: number; // when it was last added to
   forward: HistoryPatch; // apply to redo (pre-action → post-action)
   reverse: HistoryPatch; // apply to undo (post-action → pre-action)
   undoneAt?: number;
+  // The user chose to pass this without applying it, because a collaborator had changed it since.
+  skipped?: boolean;
 }
 
 export interface Profile {

@@ -7,6 +7,8 @@ import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import type { ShowWithRole, ShowFolderWithRole } from '../lib/types';
 import { timeAgo, fetchPreviewItems, fetchShows, fetchFolders, addShowToFolder, duplicateShow, type PreviewItem } from '../lib/dashboardHelpers';
 import InviteModal from './InviteModal';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import type { Confirmation } from './ui/ConfirmDialog';
 
 // --- StagePreview ---
 
@@ -346,6 +348,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
   const [loading, setLoading] = useState(true);
   const [shareFolder, setShareFolder] = useState<ShowFolderWithRole | null>(null);
   const [selectedView, setSelectedView] = useState<SelectedView>('all');
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const hasLoadedOnce = React.useRef(false);
 
   useEffect(() => { loadAll(); }, [user]);
@@ -391,8 +394,18 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
     }
   }
 
-  async function handleDeleteFolder(folderId: string) {
-    if (!confirm('Delete this folder? Shows inside will not be deleted but will be unfiled.')) return;
+  const titleOfShow = (showId: string) => shows.find(s => s.id === showId)?.title || 'Untitled Show';
+
+  function handleDeleteFolder(folderId: string) {
+    setConfirmation({
+      title: `Delete folder “${folders.find(f => f.id === folderId)?.title || 'Folder'}”?`,
+      message: "The shows inside won't be deleted. They'll move to Unfiled.",
+      confirmLabel: 'Delete folder',
+      onConfirm: () => deleteFolder(folderId),
+    });
+  }
+
+  async function deleteFolder(folderId: string) {
     await supabase.from('show_folders').delete().eq('id', folderId);
     setFolders(prev => prev.filter(f => f.id !== folderId));
     setShows(prev => prev.map(s => s.folder_id === folderId ? { ...s, folder_id: null } : s));
@@ -404,8 +417,16 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
     setFolders(prev => prev.map(f => f.id === folderId ? { ...f, title } : f));
   }
 
-  async function handleDelete(showId: string) {
-    if (!confirm('Delete this show permanently? This cannot be undone.')) return;
+  function handleDelete(showId: string) {
+    setConfirmation({
+      title: `Delete “${titleOfShow(showId)}”?`,
+      message: "This permanently deletes the show for everyone. It can't be undone.",
+      confirmLabel: 'Delete show',
+      onConfirm: () => deleteShow(showId),
+    });
+  }
+
+  async function deleteShow(showId: string) {
     if (isSupabaseConfigured()) {
       const { data: files } = await supabase.storage.from('audio').list(showId);
       if (files && files.length > 0) {
@@ -418,9 +439,17 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
     setShows(prev => prev.filter(s => s.id !== showId));
   }
 
-  async function handleLeave(showId: string) {
+  function handleLeave(showId: string) {
+    setConfirmation({
+      title: `Leave “${titleOfShow(showId)}”?`,
+      message: "You'll lose access unless you're invited again.",
+      confirmLabel: 'Leave show',
+      onConfirm: () => leaveShow(showId),
+    });
+  }
+
+  async function leaveShow(showId: string) {
     if (!user) return;
-    if (!confirm('Leave this show? You will lose access unless re-invited.')) return;
     await supabase.from('show_members').delete().eq('show_id', showId).eq('user_id', user.id);
     setShows(prev => prev.filter(s => s.id !== showId));
   }
@@ -472,6 +501,8 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
 
   return (
     <div style={{ height: '100vh', background: colors.bg, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {confirmation && <ConfirmDialog {...confirmation} onClose={() => setConfirmation(null)} />}
+
       {shareFolder && (
         <InviteModal
           folderId={shareFolder.id}

@@ -15,8 +15,8 @@
     "semantic_hash": "f8ea390f65984b511eb78a8f9c48b362"
   },
   "src/App.tsx": {
-    "mtime": 1798340910.1807158,
-    "ast_hash": "f200e6049e952e5532b6587e1971bc75",
+    "mtime": 1798345239.380669,
+    "ast_hash": "d3c00e6f918f1278b0dc7cf15fa02692",
     "semantic_hash": ""
   },
   "src/components/AuthModal.tsx": {
@@ -25,8 +25,8 @@
     "semantic_hash": "a977679b1fae452d3e1b9937e9b504f2"
   },
   "src/components/Dashboard.tsx": {
-    "mtime": 1784748967.5982673,
-    "ast_hash": "9dea97cd046bae890c0e3f3b22fd54fd",
+    "mtime": 1798345239.379034,
+    "ast_hash": "1bc9c8e65832b0d2cdfecf7e4a082922",
     "semantic_hash": ""
   },
   "src/components/FormationTimeline.tsx": {
@@ -60,8 +60,8 @@
     "semantic_hash": ""
   },
   "src/components/TopBar.tsx": {
-    "mtime": 1798326860.0639222,
-    "ast_hash": "d5859d22d1bdae8dc7f4ae097523de04",
+    "mtime": 1798344574.307881,
+    "ast_hash": "8877277f7252602e9431a2e901cbd80e",
     "semantic_hash": ""
   },
   "src/components/panels/AIPanel.tsx": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "src/components/ui/ColorPicker.tsx": {
-    "mtime": 1780418122.4075263,
-    "ast_hash": "16037e281c74822bc469953b03ad847a",
-    "semantic_hash": "16037e281c74822bc469953b03ad847a"
+    "mtime": 1798345239.3783822,
+    "ast_hash": "c79e02dfcca7560b292b296524bb233d",
+    "semantic_hash": ""
   },
   "src/components/ui/PanelHeader.tsx": {
     "mtime": 1780418136.439084,
@@ -205,8 +205,8 @@
     "semantic_hash": "3df75d5b9fb390cd5299c96bdb6e1443"
   },
   "src/lib/types.ts": {
-    "mtime": 1798340910.1801193,
-    "ast_hash": "eb06b6541ae3acbf990a87d96d73ac14",
+    "mtime": 1798344574.3074937,
+    "ast_hash": "108c3b6dcd5e9532845baccf36c5fed9",
     "semantic_hash": ""
   },
   "src/main.tsx": {
@@ -220,8 +220,8 @@
     "semantic_hash": "a11c87c798f3a99c587f7d4270418c2e"
   },
   "src/store/showStore.ts": {
-    "mtime": 1798340910.1794538,
-    "ast_hash": "a61dd0f3aa2ff7c0bd9d16149732f87c",
+    "mtime": 1798345239.380338,
+    "ast_hash": "f230d75fb96098a17ccfb4fed3a09a04",
     "semantic_hash": ""
   },
   "supabase/drop.sql": {
@@ -362,6 +362,26 @@
   "src/lib/showSync.ts": {
     "mtime": 1798327464.1917887,
     "ast_hash": "495ddd4d47dfdeb28cb97aafbfe51e7e",
+    "semantic_hash": ""
+  },
+  "src/components/HistoryMenu.tsx": {
+    "mtime": 1798344574.2824419,
+    "ast_hash": "9181afb6dbc416eacef1c5307ddd9966",
+    "semantic_hash": ""
+  },
+  "src/lib/historySteps.ts": {
+    "mtime": 1798344574.2792666,
+    "ast_hash": "70fc8c85d08d1c0e6dd3e6193804dbd5",
+    "semantic_hash": ""
+  },
+  "src/components/ui/ConfirmDialog.tsx": {
+    "mtime": 1798345239.3555386,
+    "ast_hash": "e5fc76c49fee35ecaaf4bc461d039545",
+    "semantic_hash": ""
+  },
+  "src/components/ui/Notice.tsx": {
+    "mtime": 1798345239.3533716,
+    "ast_hash": "c98de52eb2196393ddf75ce9f2baf88d",
     "semantic_hash": ""
   }
 }

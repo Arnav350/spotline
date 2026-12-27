@@ -3,10 +3,12 @@
   "1": "AI Formation Generation Logic",
   "2": "Dashboard & App Shell",
   "3": "Project Documentation",
+  "4": "types.ts",
   "5": "3D Stage Canvas",
   "6": "Core Dependencies",
   "7": "TS Config (App)",
   "8": "TS Config (Node)",
+  "9": "useShowStore",
   "10": "TS Project References",
   "11": "ESLint Config",
   "12": "Favicon Icon",
@@ -17,6 +19,7 @@
   "17": "Vite Build Config",
   "18": "FormationMetrics.tsx",
   "19": "CLAUDE.md",
+  "20": "useAuthStore",
   "21": "3D perspective view with orbit controls",
   "22": "Auto-save to Supabase or localStorage (offline mode)",
   "23": "Configurable stage (dimensions, divisions, subdivisions, unit)",
@@ -37,5 +40,8 @@
   "38": "Vite",
   "39": "Web Audio API",
   "40": "Zustand (state management)",
-  "41": "supabase/schema.sql"
+  "41": "supabase/schema.sql",
+  "42": "showSync.ts",
+  "43": "historySteps.ts",
+  "44": "publishSteps"
 }
