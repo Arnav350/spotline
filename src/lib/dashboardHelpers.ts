@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabase';
+import { compareFormations } from './formationOrder';
 import { fetchAllByFormationIds } from '../store/showStore';
 import type { PerformerPosition, PropPosition, ShowWithRole, ShowFolderWithRole } from './types';
 
@@ -30,7 +31,7 @@ export async function fetchPreviewItems(showId: string): Promise<PreviewItem[]> 
       const { formations = [], performers = [], props: propsList = [] } = data;
       const perfPositions: Record<string, any> = data.performerPositions || {};
       const propPositions: Record<string, any> = data.propPositions || {};
-      const first = [...formations].sort((a: any, b: any) => a.order_index - b.order_index)[0];
+      const first = [...formations].sort(compareFormations)[0];
       if (!first) return [];
       const items: PreviewItem[] = [];
       performers.forEach((p: any) => {

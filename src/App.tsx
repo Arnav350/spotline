@@ -295,6 +295,14 @@ export default function App() {
           >
             <div style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: toast.type === 'error' ? colors.danger : toast.type === 'warning' ? colors.dangerLight : toast.type === 'success' ? colors.success : colors.accent }} />
             {toast.message}
+            {toast.action && (
+              <button
+                onClick={() => { toast.action!.run(); removeToast(toast.id); }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.accentLight, fontSize: fontSize.sm, fontWeight: fontWeight.medium, padding: 0, marginLeft: 4, whiteSpace: 'nowrap' }}
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               onClick={() => removeToast(toast.id)}
               style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.textFaint, padding: 0, marginLeft: 4, lineHeight: 1 }}

@@ -114,11 +114,13 @@ export interface HistorySnapshot {
   propPositions: Record<string, PropPosition>;
   performerPaths: Record<string, { cpDx: number; cpDy: number }>;
   performerGroups: PerformerGroup[];
+  audioSegments: AudioSegment[];
 }
 
 // Non-null array patch entry: op distinguishes new items from updates to prevent
 // resurrection of remotely-deleted items (updates are skipped if item no longer exists).
-export type ArrayPatchEntry<T> = { op: 'insert' | 'update'; data: T } | null;
+// Updates hold only the fields that changed.
+export type ArrayPatchEntry<T> = { op: 'insert'; data: T } | { op: 'update'; data: Partial<T> } | null;
 
 // Only stores what changed — null value means the item/key was deleted.
 export interface HistoryPatch {
@@ -129,11 +131,13 @@ export interface HistoryPatch {
   propPositions?: Record<string, PropPosition | null>;
   performerPaths?: Record<string, { cpDx: number; cpDy: number } | null>;
   performerGroups?: Record<string, ArrayPatchEntry<PerformerGroup>>;
+  audioSegments?: Record<string, ArrayPatchEntry<AudioSegment>>;
 }
 
 export interface HistoryEntry {
   forward: HistoryPatch; // apply to redo (pre-action → post-action)
   reverse: HistoryPatch; // apply to undo (post-action → pre-action)
+  undoneAt?: number;
 }
 
 export interface Profile {

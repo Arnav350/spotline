@@ -4,6 +4,7 @@ import { useShowStore } from '../../store/showStore';
 import { colors, fontSize, fontWeight, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
 import { generateFormation, getAIUsage, getCachedAIUsage } from '../../lib/aiFormationService';
+import { compareFormations } from '../../lib/formationOrder';
 
 interface AIPanelProps {
   onClose: () => void;
@@ -34,7 +35,7 @@ export function AIPanel({ onClose }: AIPanelProps) {
     });
   }, []);
 
-  const sortedFormations = [...formations].sort((a, b) => a.order_index - b.order_index);
+  const sortedFormations = [...formations].sort(compareFormations);
   const activeIndex = sortedFormations.findIndex(f => f.id === activeFormationId);
   const hasPrev = activeIndex > 0;
   const hasNext = activeIndex < sortedFormations.length - 1;

@@ -15,8 +15,8 @@
     "semantic_hash": "f8ea390f65984b511eb78a8f9c48b362"
   },
   "src/App.tsx": {
-    "mtime": 1789833561.1179085,
-    "ast_hash": "42e4c9c550346e152cdf197f4967be18",
+    "mtime": 1798340910.1807158,
+    "ast_hash": "f200e6049e952e5532b6587e1971bc75",
     "semantic_hash": ""
   },
   "src/components/AuthModal.tsx": {
@@ -30,8 +30,8 @@
     "semantic_hash": ""
   },
   "src/components/FormationTimeline.tsx": {
-    "mtime": 1793817646.7243094,
-    "ast_hash": "6fca9fa090ff5af159561c8569623806",
+    "mtime": 1798338246.5169935,
+    "ast_hash": "010a8299a878cb865aff596e6464ffbe",
     "semantic_hash": ""
   },
   "src/components/InviteModal.tsx": {
@@ -60,13 +60,13 @@
     "semantic_hash": ""
   },
   "src/components/TopBar.tsx": {
-    "mtime": 1790005838.8464336,
-    "ast_hash": "db0b20c45569f8ee921094053c7f095e",
+    "mtime": 1798326860.0639222,
+    "ast_hash": "d5859d22d1bdae8dc7f4ae097523de04",
     "semantic_hash": ""
   },
   "src/components/panels/AIPanel.tsx": {
-    "mtime": 1793817646.7247183,
-    "ast_hash": "f7f19cafc923cdba75f603bb0df9dba9",
+    "mtime": 1798318653.403455,
+    "ast_hash": "e7a6eb6677e9745a39df06ab63ad2fa2",
     "semantic_hash": ""
   },
   "src/components/panels/AudioPanel.tsx": {
@@ -80,8 +80,8 @@
     "semantic_hash": ""
   },
   "src/components/panels/FormationPanel.tsx": {
-    "mtime": 1793817646.7251701,
-    "ast_hash": "dceb9dad3e91e30d8d717a535b3dbe3b",
+    "mtime": 1798318653.4029205,
+    "ast_hash": "adf7e0259886d5291e960bec5099745f",
     "semantic_hash": ""
   },
   "src/components/panels/StagePanel.tsx": {
@@ -145,8 +145,8 @@
     "semantic_hash": ""
   },
   "src/hooks/useRealtimeSync.ts": {
-    "mtime": 1792724508.5742671,
-    "ast_hash": "7b280f336d5e0d5dbcb5060589a09d82",
+    "mtime": 1798341124.098874,
+    "ast_hash": "4e751106b48e928d03c69aa0f1d93811",
     "semantic_hash": ""
   },
   "src/hooks/useStageInteraction.ts": {
@@ -155,8 +155,8 @@
     "semantic_hash": ""
   },
   "src/hooks/useTimelineGestures.ts": {
-    "mtime": 1792729527.0634701,
-    "ast_hash": "436520f2740406399927745c0ee96b2e",
+    "mtime": 1798326860.0635502,
+    "ast_hash": "16e8cddb59d5be3226d171aea968318a",
     "semantic_hash": ""
   },
   "src/hooks/useZoomPan.ts": {
@@ -175,8 +175,8 @@
     "semantic_hash": "0d6125a40e391908b6cc145f06aba19f"
   },
   "src/lib/dashboardHelpers.ts": {
-    "mtime": 1798137165.960307,
-    "ast_hash": "d24a1d6f4e4d16de05937e8b509053c0",
+    "mtime": 1798318653.4043417,
+    "ast_hash": "1edc2722429dab97db5005ec93b4959d",
     "semantic_hash": ""
   },
   "src/lib/hungarian.ts": {
@@ -195,9 +195,9 @@
     "semantic_hash": "b47da04680d8afd766eaccbcabcbd9cd"
   },
   "src/lib/supabase.ts": {
-    "mtime": 1780416714.078467,
-    "ast_hash": "beaea0a3497320b514eb003d35046978",
-    "semantic_hash": "beaea0a3497320b514eb003d35046978"
+    "mtime": 1798327442.0497541,
+    "ast_hash": "45b9073ebfce295fa08156df3fad1c9b",
+    "semantic_hash": ""
   },
   "src/lib/theme.ts": {
     "mtime": 1780417958.855624,
@@ -205,8 +205,8 @@
     "semantic_hash": "3df75d5b9fb390cd5299c96bdb6e1443"
   },
   "src/lib/types.ts": {
-    "mtime": 1789365938.2418778,
-    "ast_hash": "56884bbddaa3fc1298e37725e03f902d",
+    "mtime": 1798340910.1801193,
+    "ast_hash": "eb06b6541ae3acbf990a87d96d73ac14",
     "semantic_hash": ""
   },
   "src/main.tsx": {
@@ -220,8 +220,8 @@
     "semantic_hash": "a11c87c798f3a99c587f7d4270418c2e"
   },
   "src/store/showStore.ts": {
-    "mtime": 1798137241.5735815,
-    "ast_hash": "7e3dc4f1379cbab94dc28a7d8267b008",
+    "mtime": 1798340910.1794538,
+    "ast_hash": "a61dd0f3aa2ff7c0bd9d16149732f87c",
     "semantic_hash": ""
   },
   "supabase/drop.sql": {
@@ -315,13 +315,13 @@
     "semantic_hash": "9960a24288958394ac50e57ff638b036"
   },
   ".claude/settings.json": {
-    "mtime": 1798137165.8915148,
-    "ast_hash": "cacba771c5caa52bed7b5b42e57b4cb5",
+    "mtime": 1798137424.1880221,
+    "ast_hash": "6b99378f89a72e6cb9cd594cdd407696",
     "semantic_hash": ""
   },
   "src/components/panels/FormationMetrics.tsx": {
-    "mtime": 1783359938.2906232,
-    "ast_hash": "097caf19a539767141e8f26ae2057d55",
+    "mtime": 1798318653.403884,
+    "ast_hash": "3b4823a48db5a9addba53713ec3fd9ed",
     "semantic_hash": ""
   },
   "src/components/ui/CollapsibleSection.tsx": {
@@ -350,8 +350,18 @@
     "semantic_hash": ""
   },
   "src/components/ui/SwapTools.tsx": {
-    "mtime": 1793817646.7260165,
-    "ast_hash": "bfa7fcd3dd7126175da50c41fb249853",
+    "mtime": 1798318653.4023983,
+    "ast_hash": "7aa598fd867e02d1cc59045a46e0f237",
+    "semantic_hash": ""
+  },
+  "src/lib/formationOrder.ts": {
+    "mtime": 1798338220.3038833,
+    "ast_hash": "65acbac925e1a04d0d31e87416a9793e",
+    "semantic_hash": ""
+  },
+  "src/lib/showSync.ts": {
+    "mtime": 1798327464.1917887,
+    "ast_hash": "495ddd4d47dfdeb28cb97aafbfe51e7e",
     "semantic_hash": ""
   }
 }

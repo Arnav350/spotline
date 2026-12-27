@@ -1,13 +1,22 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { useShowStore } from '../store/showStore';
+import { useShowStore, applyRemote, applyRemoteRows, applyDatabaseRow, applyDatabaseShow, noteEditedByOthers, withoutRows } from '../store/showStore';
+import { noteDeleted, wasJustDeleted, withoutUnsaved } from '../lib/showSync';
+import type { ListKey } from '../lib/showSync';
+import type { CastKey, CastRow } from '../store/showStore';
 import { colorFromUserId } from '../lib/colors';
+import { compareFormations } from '../lib/formationOrder';
+import type { Formation } from '../lib/types';
 
-interface FormationUpsert {
-  id: string; show_id: string; name: string; notes: string;
-  duration: number; transition_duration: number; transition_easing: string; order_index: number;
+// New formations are sent whole; edits carry just the id and the changed fields.
+type FormationUpsert = { id: string } & Partial<Formation> & {
   performerPositions?: { performerId: string; formationId: string; x: number; y: number }[];
   propPositions?: { propId: string; formationId: string; x: number; y: number }[];
+};
+
+interface PathUpdate {
+  key: string;
+  path: { cpDx: number; cpDy: number } | null;
 }
 
 interface PositionUpdate {
@@ -25,6 +34,10 @@ interface EphemeralPayload {
   formationDelete?: string;
   formationsReorder?: { id: string; order_index: number }[];
   positionUpdates?: PositionUpdate[];
+  pathUpdates?: PathUpdate[];
+  rowsUpsert?: { key: CastKey; rows: CastRow[] };
+  rowsDelete?: { key: ListKey; ids: string[] };
+  edited?: string[];
 }
 
 interface PresencePayload {
@@ -56,27 +69,24 @@ export function useRealtimeSync(showId: string | null) {
 
   // Expose formation broadcast globals so store actions can call them directly.
   useEffect(() => {
-    (window as any).__spotlineBroadcastFormation = (formationId: string | null) => {
-      broadcastEphemeral({ activeFormationId: formationId });
+    const senders = {
+      __spotlineBroadcastFormation: (formationId: string | null) => broadcastEphemeral({ activeFormationId: formationId }),
+      __spotlineBroadcastFormationUpsert: (f: FormationUpsert) => broadcastEphemeral({ formationUpsert: f }),
+      __spotlineBroadcastFormationDelete: (formationId: string) => broadcastEphemeral({ formationDelete: formationId }),
+      __spotlineBroadcastFormationsReorder: (order: { id: string; order_index: number }[]) => broadcastEphemeral({ formationsReorder: order }),
+      __spotlineBroadcastPositions: (updates: PositionUpdate[]) => {
+        // Chunked: a big show's worth in one message would exceed Realtime's size limit.
+        for (let i = 0; i < updates.length; i += 500) broadcastEphemeral({ positionUpdates: updates.slice(i, i + 500) });
+      },
+      __spotlineBroadcastPaths: (pathUpdates: PathUpdate[]) => broadcastEphemeral({ pathUpdates }),
+      __spotlineBroadcastRows: (key: CastKey, rows: CastRow[]) => broadcastEphemeral({ rowsUpsert: { key, rows } }),
+      __spotlineBroadcastRowsDelete: (key: ListKey, ids: string[]) => broadcastEphemeral({ rowsDelete: { key, ids } }),
+      __spotlineBroadcastEdited: (ids: string[]) => broadcastEphemeral({ edited: ids }),
     };
-    (window as any).__spotlineBroadcastFormationUpsert = (f: FormationUpsert) => {
-      broadcastEphemeral({ formationUpsert: f });
-    };
-    (window as any).__spotlineBroadcastFormationDelete = (formationId: string) => {
-      broadcastEphemeral({ formationDelete: formationId });
-    };
-    (window as any).__spotlineBroadcastFormationsReorder = (order: { id: string; order_index: number }[]) => {
-      broadcastEphemeral({ formationsReorder: order });
-    };
-    (window as any).__spotlineBroadcastPositions = (updates: PositionUpdate[]) => {
-      if (updates.length > 0) broadcastEphemeral({ positionUpdates: updates });
-    };
+    const target = (window as any);
+    Object.assign(target, senders);
     return () => {
-      delete (window as any).__spotlineBroadcastFormation;
-      delete (window as any).__spotlineBroadcastFormationUpsert;
-      delete (window as any).__spotlineBroadcastFormationDelete;
-      delete (window as any).__spotlineBroadcastFormationsReorder;
-      delete (window as any).__spotlineBroadcastPositions;
+      for (const name of Object.keys(senders)) delete target[name];
     };
   }, [broadcastEphemeral]);
 
@@ -130,68 +140,29 @@ export function useRealtimeSync(showId: string | null) {
       return collaborators.some(c => c.user_id !== localUserId);
     }
 
+    function onRowChange(key: ListKey, payload: { eventType: string; new: Record<string, unknown>; old: Record<string, unknown> }) {
+      if (!hasPeers()) return;
+      if (payload.eventType === 'DELETE') {
+        // Our own delete coming back: an undo may have restored it since.
+        if (wasJustDeleted(payload.old.id as string)) return;
+        applyRemote(s => withoutRows(s, key, [payload.old.id as string]));
+      } else {
+        applyDatabaseRow(key, payload.new, payload.eventType === 'INSERT');
+      }
+    }
+
     const channel = supabase.channel(`show-${showId}`, {
       config: { broadcast: { self: false } },
     });
 
     channel
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shows', filter: `id=eq.${showId}` }, payload => {
-        if (!hasPeers()) return;
-        if (payload.eventType === 'UPDATE' && payload.new) {
-          const current = useShowStore.getState().show;
-          if (current && payload.new.updated_at > (current.updated_at || '')) {
-            useShowStore.setState({ show: payload.new as any });
-          }
-        }
+        if (hasPeers() && payload.eventType === 'UPDATE' && payload.new) applyDatabaseShow(payload.new);
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'formations', filter: `show_id=eq.${showId}` }, payload => {
-        if (!hasPeers()) return;
-        const state = useShowStore.getState();
-        if (payload.eventType === 'INSERT') {
-          if (!state.formations.find(f => f.id === payload.new.id))
-            useShowStore.setState({ formations: [...state.formations, payload.new as any].sort((a, b) => a.order_index - b.order_index) });
-        } else if (payload.eventType === 'UPDATE') {
-          useShowStore.setState({ formations: state.formations.map(f => f.id === payload.new.id ? { ...f, ...payload.new } : f).sort((a, b) => a.order_index - b.order_index) });
-        } else if (payload.eventType === 'DELETE') {
-          useShowStore.setState({ formations: state.formations.filter(f => f.id !== payload.old.id) });
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'performers', filter: `show_id=eq.${showId}` }, payload => {
-        if (!hasPeers()) return;
-        const state = useShowStore.getState();
-        if (payload.eventType === 'INSERT') {
-          if (!state.performers.find(p => p.id === payload.new.id))
-            useShowStore.setState({ performers: [...state.performers, payload.new as any] });
-        } else if (payload.eventType === 'UPDATE') {
-          useShowStore.setState({ performers: state.performers.map(p => p.id === payload.new.id ? { ...p, ...payload.new } : p) });
-        } else if (payload.eventType === 'DELETE') {
-          useShowStore.setState({ performers: state.performers.filter(p => p.id !== payload.old.id) });
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'props', filter: `show_id=eq.${showId}` }, payload => {
-        if (!hasPeers()) return;
-        const state = useShowStore.getState();
-        if (payload.eventType === 'INSERT') {
-          if (!state.props.find(p => p.id === payload.new.id))
-            useShowStore.setState({ props: [...state.props, payload.new as any] });
-        } else if (payload.eventType === 'UPDATE') {
-          useShowStore.setState({ props: state.props.map(p => p.id === payload.new.id ? { ...p, ...payload.new } : p) });
-        } else if (payload.eventType === 'DELETE') {
-          useShowStore.setState({ props: state.props.filter(p => p.id !== payload.old.id) });
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'audio_segments', filter: `show_id=eq.${showId}` }, payload => {
-        if (!hasPeers()) return;
-        const state = useShowStore.getState();
-        if (payload.eventType === 'INSERT') {
-          if (!state.audioSegments.find(s => s.id === payload.new.id))
-            useShowStore.setState({ audioSegments: [...state.audioSegments, payload.new as any].sort((a, b) => a.order_index - b.order_index) });
-        } else if (payload.eventType === 'UPDATE') {
-          useShowStore.setState({ audioSegments: state.audioSegments.map(s => s.id === payload.new.id ? { ...s, ...payload.new } : s).sort((a, b) => a.order_index - b.order_index) });
-        } else if (payload.eventType === 'DELETE') {
-          useShowStore.setState({ audioSegments: state.audioSegments.filter(s => s.id !== payload.old.id) });
-        }
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'formations', filter: `show_id=eq.${showId}` }, payload => onRowChange('formations', payload))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'performers', filter: `show_id=eq.${showId}` }, payload => onRowChange('performers', payload))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'props', filter: `show_id=eq.${showId}` }, payload => onRowChange('props', payload))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'audio_segments', filter: `show_id=eq.${showId}` }, payload => onRowChange('audioSegments', payload))
       // Presence: who is currently online in this show
       .on('presence', { event: 'sync' }, () => {
         const presenceState = channel.presenceState<PresencePayload>();
@@ -258,12 +229,13 @@ export function useRealtimeSync(showId: string | null) {
         // Formation upsert (add or update)
         if (payload.formationUpsert) {
           const { performerPositions: pp, propPositions: prp, ...formation } = payload.formationUpsert as any;
-          useShowStore.setState(s => {
-            const exists = s.formations.some(f => f.id === formation.id);
-            const newFormations = exists
-              ? s.formations.map(f => f.id === formation.id ? { ...f, ...formation } : f)
-                  .sort((a, b) => a.order_index - b.order_index)
-              : [...s.formations, formation].sort((a, b) => a.order_index - b.order_index);
+          applyRemote(s => {
+            const existing = s.formations.find(f => f.id === formation.id);
+            // An edit to a formation we don't have (it was just deleted).
+            if (!existing && !formation.show_id) return {};
+            const newFormations = (existing
+              ? s.formations.map(f => f === existing ? { ...f, ...withoutUnsaved('formations', f, formation) } : f)
+              : [...s.formations, formation]).sort(compareFormations);
             let newPerformerPositions = s.performerPositions;
             let newPropPositions = s.propPositions;
             if (pp) {
@@ -287,26 +259,47 @@ export function useRealtimeSync(showId: string | null) {
         // Formation delete
         if (payload.formationDelete) {
           const id = payload.formationDelete;
-          useShowStore.setState(s => ({
-            formations: s.formations
-              .filter(f => f.id !== id)
-              .map((f, i) => ({ ...f, order_index: i })),
-          }));
+          noteDeleted([id]);
+          // No renumbering here: the sender follows up with the new order.
+          applyRemote(s => withoutRows(s, 'formations', [id]));
         }
 
         // Formation reorder
         if (payload.formationsReorder) {
           const orderMap = new Map(payload.formationsReorder.map(f => [f.id, f.order_index]));
-          useShowStore.setState(s => ({
+          applyRemote(s => ({
             formations: s.formations
               .map(f => orderMap.has(f.id) ? { ...f, order_index: orderMap.get(f.id)! } : f)
-              .sort((a, b) => a.order_index - b.order_index),
+              .sort(compareFormations),
           }));
+        }
+
+        if (payload.rowsUpsert) applyRemoteRows(payload.rowsUpsert.key, payload.rowsUpsert.rows);
+
+        // Rows deleted by a collaborator. Not left to the database's delete events, which
+        // can't be filtered by show and so may never arrive.
+        if (payload.rowsDelete) {
+          const { key, ids } = payload.rowsDelete;
+          noteDeleted(ids); // the database's own delete event may arrive after an undo has restored them
+          applyRemote(s => withoutRows(s, key, ids));
+        }
+
+        if (payload.edited) noteEditedByOthers(payload.edited);
+
+        // Curve changes
+        if (payload.pathUpdates) {
+          applyRemote(s => {
+            const performerPaths = { ...s.performerPaths };
+            for (const { key, path } of payload.pathUpdates!) {
+              if (path) performerPaths[key] = path; else delete performerPaths[key];
+            }
+            return { performerPaths };
+          });
         }
 
         // Position updates (drag end)
         if (payload.positionUpdates?.length) {
-          useShowStore.setState(s => {
+          applyRemote(s => {
             const newPerfPositions = { ...s.performerPositions };
             const newPropPositions = { ...s.propPositions };
             for (const u of payload.positionUpdates!) {

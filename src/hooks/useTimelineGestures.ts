@@ -23,7 +23,7 @@ export function useTimelineGestures(
   // below needs to agree with wherever things are actually rendered.
   leftPadding: number = LEFT_PADDING,
 ) {
-  const { updateFormation, reorderFormations, updateAudioSegment, reorderAudioSegments } = useShowStore();
+  const { updateFormation, reorderFormations, updateAudioSegment, reorderAudioSegments, beginHistoryGroup, endHistoryGroup } = useShowStore();
 
   const ZOOM_KEY = 'spotline-timeline-zoom';
 
@@ -209,6 +209,7 @@ export function useTimelineGestures(
     function onPointerUp() {
       segDragRef.current = null;
       dragRef.current = null;
+      endHistoryGroup();
       isSeekingRef.current = false;
       if (loopDragRef.current) {
         loopDragRef.current = null;
@@ -244,23 +245,27 @@ export function useTimelineGestures(
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [updateFormation, reorderFormations, updateAudioSegment, reorderAudioSegments, seekToTime, scrollRef, onLoopChange]);
+  }, [updateFormation, reorderFormations, updateAudioSegment, reorderAudioSegments, seekToTime, scrollRef, onLoopChange, endHistoryGroup]);
 
   // --- Bar drag callbacks ---
   function handleDurResizeStart(e: React.MouseEvent, state: DragState) {
     e.preventDefault();
     e.stopPropagation();
     dragRef.current = { ...state, startX: e.clientX };
+    beginHistoryGroup(); // the whole drag is one undo step
   }
 
   function handleTransResizeStart(e: React.MouseEvent, state: DragState) {
     e.preventDefault();
     e.stopPropagation();
     dragRef.current = { ...state, startX: e.clientX };
+    beginHistoryGroup(); // the whole drag is one undo step
   }
 
   function handleReorderStart(_e: React.MouseEvent, formationId: string, origIndex: number) {

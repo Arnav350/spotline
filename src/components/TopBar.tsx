@@ -209,7 +209,7 @@ export default function TopBar({ onShowShortcuts, onBackToDashboard, compact }: 
     if (e.key === 'Escape') setEditingTitle(false);
   }
 
-  const canUndo = historyIndex > 0;
+  const canUndo = historyIndex >= 0;
   const canRedo = historyIndex < history.length - 1;
   const otherCollaborators = collaborators.filter(c => c.user_id !== localUserId);
 

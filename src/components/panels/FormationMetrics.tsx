@@ -9,6 +9,7 @@ import {
   DEFAULT_MAX_TRANSITION_SPEED,
   type PerformerPath, type StageBalance,
 } from '../../lib/formationMetrics';
+import { compareFormations } from '../../lib/formationOrder';
 
 function describeBalance({ dx, dy }: StageBalance): string {
   const parts: string[] = [];
@@ -142,7 +143,7 @@ export function FormationMetrics() {
     .map(e => ({ x: e.pos.x, y: e.pos.y }));
   const balance = stageBalance(onStagePerformerPts, stage);
 
-  const sortedFormations = [...formations].sort((a, b) => a.order_index - b.order_index);
+  const sortedFormations = [...formations].sort(compareFormations);
   const activeIdx = sortedFormations.findIndex(f => f.id === activeFormationId);
   const prevFormation = activeIdx > 0 ? sortedFormations[activeIdx - 1] : null;
 

@@ -22,7 +22,11 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { hungarian } from '../lib/hungarian';
 import { DEFAULT_MAX_TRANSITION_SPEED } from '../lib/formationMetrics';
 import { colors } from '../lib/theme';
+import { compareFormations, reindexFormations } from '../lib/formationOrder';
+import type { Ordered } from '../lib/formationOrder';
 import { APP_COLORS } from '../lib/colors';
+import { changedFields, hasUnsaved, noteLocalChange, noteRemoteChange, noteDatabaseRow, queueDelete, resetSaved, saveChanges, wasJustDeleted, withoutUnsaved, LIST_KEYS } from '../lib/showSync';
+import type { ListKey, SharedData } from '../lib/showSync';
 
 
 interface SpotlineClipboardItem {
@@ -59,6 +63,8 @@ export interface CollaboratorState {
   active_formation_id?: string | null;
 }
 
+interface ToastAction { label: string; run: () => void }
+
 interface ShowState {
   show: Show | null;
   formations: Formation[];
@@ -91,7 +97,7 @@ interface ShowState {
   localUserName: string;
   localUserColor: string;
   currentUserRole: ShowMemberRole | null;
-  toasts: Array<{ id: string; message: string; type: 'info' | 'success' | 'warning' | 'error' }>;
+  toasts: Array<{ id: string; message: string; type: 'info' | 'success' | 'warning' | 'error'; action?: ToastAction }>;
   realtimeConnected: boolean;
   history: HistoryEntry[];
   historyIndex: number;
@@ -180,11 +186,13 @@ interface ShowState {
   redo: () => void;
   captureSnapshot: () => void;
   pushHistory: () => void;
+  beginHistoryGroup: () => void;
+  endHistoryGroup: () => void;
 
   uploadMusic: (file: File) => Promise<void>;
   removeMusic: () => void;
 
-  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
+  addToast: (message: string, type?: 'info' | 'success' | 'warning' | 'error', action?: ToastAction) => void;
   removeToast: (id: string) => void;
   setRealtimeConnected: (connected: boolean) => void;
   setCurrentUserRole: (role: ShowMemberRole | null) => void;
@@ -195,15 +203,6 @@ interface ShowState {
 
 // Sorts by order_index, backfilling it by array position for rows saved before
 // the column existed (order_index undefined) so old shows still get a stable order.
-// Renumbers order_index to match array position — except a starting formation (see
-// addStartFormation), pinned at order_index -1 and never renumbered, no matter how the
-// rest shift around it. Centralized here since duplicate/delete/add-after/reorder all
-// otherwise blindly reindex every formation by position.
-function reindexFormations(formations: Formation[]): Formation[] {
-  let next = 0;
-  return formations.map(f => f.order_index === -1 ? f : { ...f, order_index: next++ });
-}
-
 function withOrderIndex<T extends { order_index?: number }>(items: T[]): (T & { order_index: number })[] {
   return items
     .slice()
@@ -221,23 +220,13 @@ function resolveSelectedItem(performers: Performer[], props: Prop[], ids: string
 
 const MAX_HISTORY = 50;
 
-let saveTimeout: ReturnType<typeof setTimeout> | null = null;
-let nudgeHistoryTimeout: ReturnType<typeof setTimeout> | null = null;
-const pathSaveTimers: Record<string, ReturnType<typeof setTimeout>> = {};
-
-function schedulePathSave(performerId: string, toFormationId: string, cpDx: number, cpDy: number) {
-  const key = `${performerId}-${toFormationId}`;
-  if (pathSaveTimers[key]) clearTimeout(pathSaveTimers[key]);
-  pathSaveTimers[key] = setTimeout(() => {
-    delete pathSaveTimers[key];
-    supabase.from('performer_positions')
-      .update({ cp_dx: cpDx, cp_dy: cpDy })
-      .eq('performer_id', performerId)
-      .eq('formation_id', toFormationId)
-      .then(() => {});
-  }, 400);
+// Calls a sender installed by useRealtimeSync, if live sync is running.
+function broadcast(name: string, ...args: unknown[]) {
+  (window as any)[`__spotlineBroadcast${name}`]?.(...args);
 }
 
+let saveTimeout: ReturnType<typeof setTimeout> | null = null;
+let nudgeHistoryTimeout: ReturnType<typeof setTimeout> | null = null;
 // PostgREST caps rows per request (Supabase's default project setting is 1000). For a show
 // with enough performers/formations that performer_positions or prop_positions exceeds that
 // cap, a plain .select('*').in('formation_id', ids) silently comes back truncated — some rows
@@ -259,29 +248,233 @@ export async function fetchAllByFormationIds<T>(table: string, formationIds: str
   return rows;
 }
 
-function scheduleAutoSave(state: ShowState) {
+// Saves run one at a time, so an older one can't land on top of a newer one.
+let dbQueue: Promise<unknown> = Promise.resolve();
+let dbQueueLength = 0;
+function enqueueSave(work: () => Promise<void>): Promise<void> {
+  // Wait for the previous one, but not forever — a hung request mustn't block saving.
+  const run = dbQueueLength === 0
+    ? work()
+    : Promise.race([dbQueue, new Promise(resolve => setTimeout(resolve, 10_000))]).then(work);
+  dbQueueLength++;
+  const settled = run.catch(() => {}).then(() => { dbQueueLength--; });
+  dbQueue = settled;
+  return run;
+}
+
+// Failed changes stay unsaved, so saving again retries them. A failure is often just a
+// collaborator's new formation not having reached the database yet.
+const MAX_SAVE_RETRIES = 5;
+let failedSaves = 0;
+function handleSaveResult(ok: boolean) {
+  if (ok) {
+    failedSaves = 0;
+    // Something may have changed while that was saving, such as a collaborator putting back a
+    // row we were deleting.
+    const state = useShowStore.getState();
+    if (!saveTimeout && hasUnsaved(state)) scheduleAutoSave(state);
+    return;
+  }
+  failedSaves++;
+  if (failedSaves <= MAX_SAVE_RETRIES) {
+    if (!saveTimeout) scheduleAutoSave(useShowStore.getState(), 2000);
+  } else if (failedSaves === MAX_SAVE_RETRIES + 1) {
+    useShowStore.getState().addToast("Some changes couldn't be saved. Check your connection.", 'error');
+  }
+}
+
+// Deletes rows already removed from the store: from the database on the next save, and from
+// collaborators' screens now. Formation deletes have their own broadcast.
+function removeRows(key: ListKey, ids: string[]) {
+  if (!isSupabaseConfigured() || ids.length === 0) return;
+  queueDelete(key, ids);
+  if (key !== 'formations') broadcast('RowsDelete', key, ids);
+}
+
+function removedIds(prev: ShowState, changes: Partial<ShowState>, key: ListKey): string[] {
+  const next = changes[key];
+  if (!next) return [];
+  const nextIds = new Set(next.map(x => x.id));
+  return prev[key].map(x => x.id).filter(id => !nextIds.has(id));
+}
+
+function scheduleAutoSave(state: ShowState, delay = 800) {
   if (!state.show) return;
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = setTimeout(() => {
     saveTimeout = null;
     useShowStore.getState().persistAll();
-  }, 800);
+  }, delay);
 }
 
 // Called when the page is about to unload/hide — without this, a pending debounced
 // autosave (e.g. right after editing a field then refreshing) is silently dropped.
 export function flushPendingAutoSave() {
-  if (saveTimeout) {
-    clearTimeout(saveTimeout);
-    saveTimeout = null;
-    useShowStore.getState().persistAll();
+  if (!saveTimeout && dbQueueLength === 0) return;
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = null;
+  const state = useShowStore.getState();
+  // Skips the queue: a closing page can't wait for a save that's still running.
+  if (isSupabaseConfigured()) saveChanges(state, true).then(handleSaveResult);
+  else state.persistAll();
+}
+
+// Rows collaborators have edited, and when. Undoing our own "add" must not delete their work.
+const editedByOthers = new Map<string, number>();
+export const noteEditedByOthers = (ids: string[]) => ids.forEach(id => editedByOthers.set(id, Date.now()));
+
+// Individual fields, positions and curves collaborators have changed, as "<key> <id> [field]".
+const changedByOthers = new Set<string>();
+function noteChangedByOthers(prev: ShowState, next: ShowState) {
+  for (const key of LIST_KEYS) {
+    if (prev[key] === next[key]) continue;
+    const before = new Map((prev[key] as { id: string }[]).map(x => [x.id, x]));
+    for (const x of next[key] as { id: string }[]) {
+      const old = before.get(x.id);
+      if (!old || old === x) continue;
+      for (const field of Object.keys(changedFields(old, x) ?? {})) changedByOthers.add(`${key} ${x.id} ${field}`);
+    }
   }
+  for (const key of ['performerPositions', 'propPositions', 'performerPaths'] as const) {
+    if (prev[key] === next[key]) continue;
+    for (const k of new Set([...Object.keys(prev[key]), ...Object.keys(next[key])])) {
+      if (prev[key][k] !== next[key][k]) changedByOthers.add(`${key} ${k}`);
+    }
+  }
+}
+
+// Every change that comes from someone else goes through here, so it's never mistaken for ours
+// when saving, or when recording what our next undo should revert.
+export function applyRemote(update: (s: ShowState) => Partial<ShowState>) {
+  const prev = useShowStore.getState();
+  const changes = update(prev);
+  useShowStore.setState({ ...changes, ...fixSelection(prev, changes) });
+  const next = useShowStore.getState();
+  noteRemoteChange(prev, next);
+  noteChangedByOthers(prev, next);
+  if (historyBaseline) historyBaseline = carryIntoSnapshot(historyBaseline, prev, next);
+}
+
+export type CastKey = 'performerGroups' | 'performers' | 'props' | 'audioSegments';
+export type CastRow = { id: string; show_id?: string };
+
+// Applies rows a collaborator sent: new ones whole, edited ones as just the changed fields.
+export function applyRemoteRows(key: CastKey, rows: CastRow[]) {
+  applyRemote(s => {
+    const incoming = new Map(rows.map(r => [r.id, r]));
+    const list = (s[key] as { id: string }[]).map(x => {
+      const row = incoming.get(x.id);
+      incoming.delete(x.id);
+      return row ? { ...x, ...withoutUnsaved(key, x, row) } : x;
+    });
+    // One without a show id is an edit to a row we no longer have.
+    const merged = [...list, ...[...incoming.values()].filter(r => r.show_id)];
+    return { [key]: key === 'audioSegments' ? (merged as AudioSegment[]).sort(compareFormations) : merged };
+  });
+}
+
+// Applies a row the database reported as inserted or updated.
+export function applyDatabaseRow(key: ListKey, data: Record<string, unknown>, inserted: boolean) {
+  const row = data as unknown as Formation; // stands in for any of the row types
+  const sort = (list: Formation[]) => key === 'formations' || key === 'audioSegments' ? list.sort(compareFormations) : list;
+  const rowsIn = (s: ShowState) => s[key] as Formation[];
+  const local = rowsIn(useShowStore.getState()).find(x => x.id === row.id);
+  if (!local) {
+    if (inserted && !wasJustDeleted(row.id)) applyRemote(s => ({ [key]: sort([...rowsIn(s), row]) }));
+    return;
+  }
+  const incoming = withoutUnsaved(key, local, row);
+  if (!noteDatabaseRow(key, data) || !changedFields(local, { ...local, ...incoming })) return;
+  applyRemote(s => ({ [key]: sort(rowsIn(s).map(x => x.id === row.id ? { ...x, ...incoming } : x)) }));
+}
+
+export function applyDatabaseShow(row: Record<string, unknown>) {
+  const show = useShowStore.getState().show as (Show & { music_storage_path?: string | null }) | null;
+  if (!show) return;
+  const incoming = withoutUnsaved('show', show, row);
+  // Same file: keep our own playback link, since the stored one may have expired.
+  if (row.music_storage_path && row.music_storage_path === show.music_storage_path) {
+    delete incoming.music_url;
+    row = { ...row, music_url: show.music_url };
+  }
+  noteDatabaseRow('show', row);
+  useShowStore.setState({ show: { ...show, ...incoming } });
+}
+
+// Removes rows along with their positions and curves.
+export function withoutRows(s: SharedData, key: ListKey, ids: string[]): Partial<ShowState> {
+  const gone = new Set(ids);
+  const keep = <T,>(rec: Record<string, T>, refs: (key: string, value: T) => string[]) =>
+    Object.fromEntries(Object.entries(rec).filter(([k, v]) => !refs(k, v).some(id => gone.has(id))));
+  return {
+    [key]: (s[key] as { id: string }[]).filter(x => !gone.has(x.id)),
+    performerPositions: keep(s.performerPositions, (_, p) => [p.performer_id, p.formation_id]),
+    propPositions: keep(s.propPositions, (_, p) => [p.prop_id, p.formation_id]),
+    performerPaths: keep(s.performerPaths, k => [k.substring(0, 36), k.substring(37, 73), k.substring(74, 110)]),
+    ...(key === 'performerGroups'
+      ? { performers: s.performers.map(p => p.group_id && gone.has(p.group_id) ? { ...p, group_id: undefined } : p) }
+      : {}),
+  };
+}
+
+// The active formation if it still exists, otherwise the nearest one before it.
+function nextActiveFormation(prev: Formation[], next: Formation[], activeId: string | null): string | null {
+  if (!activeId || next.some(f => f.id === activeId)) return activeId;
+  for (let i = prev.findIndex(f => f.id === activeId) - 1; i >= 0; i--) {
+    if (next.some(f => f.id === prev[i].id)) return prev[i].id;
+  }
+  return next[0]?.id ?? null;
+}
+
+// Drops anything selected or open that `changes` removes.
+function fixSelection(prev: ShowState, changes: Partial<ShowState>): Partial<ShowState> {
+  const fixed: Partial<ShowState> = {};
+  const formations = removedIds(prev, changes, 'formations');
+  if (formations.length > 0) {
+    fixed.activeFormationId = nextActiveFormation(prev.formations, changes.formations!, prev.activeFormationId);
+    fixed.selectedFormationIds = prev.selectedFormationIds.filter(id => !formations.includes(id));
+  }
+  const items = [...removedIds(prev, changes, 'performers'), ...removedIds(prev, changes, 'props')];
+  if (items.some(id => prev.selectedItemIds.includes(id) || prev.selectedItem?.id === id)) {
+    fixed.selectedItemIds = prev.selectedItemIds.filter(id => !items.includes(id));
+    fixed.selectedItem = resolveSelectedItem(prev.performers, prev.props, fixed.selectedItemIds);
+  }
+  if (removedIds(prev, changes, 'audioSegments').includes(prev.selectedAudioSegmentId ?? '')) fixed.selectedAudioSegmentId = null;
+  return fixed;
 }
 
 // Delta-based history restore: only revert keys that changed between `from` and `to`,
 // leaving keys that remote users may have changed independently untouched.
-// Baseline snapshot captured before each local action. Only updated by captureSnapshot(), never by remote changes.
+// Baseline snapshot captured before each local action. Remote changes are carried into it.
 let historyBaseline: HistorySnapshot | null = null;
+// While a drag is in progress, everything it changes becomes one undo step.
+let historyGroupOpen = false;
+
+// Copies what a collaborator just changed into the baseline, so our undo step leaves it out.
+function carryIntoSnapshot(base: HistorySnapshot, prev: ShowState, next: ShowState): HistorySnapshot {
+  const result = { ...base } as Record<keyof HistorySnapshot, unknown>;
+  for (const key of ['formations', 'performers', 'props', 'performerGroups', 'audioSegments'] as const) {
+    if (prev[key] === next[key]) continue;
+    const before = new Map((prev[key] as { id: string }[]).map(x => [x.id, x]));
+    const after = new Map((next[key] as { id: string }[]).map(x => [x.id, x]));
+    const list = (base[key] as { id: string }[])
+      .filter(x => after.has(x.id) || !before.has(x.id))
+      .map(x => before.has(x.id) && after.has(x.id) ? { ...x, ...changedFields(before.get(x.id)!, after.get(x.id)!) } : x);
+    result[key] = [...list, ...[...after.values()].filter(x => !before.has(x.id))];
+  }
+  result.formations = [...result.formations as Formation[]].sort(compareFormations);
+  result.audioSegments = [...result.audioSegments as AudioSegment[]].sort(compareFormations);
+  for (const key of ['performerPositions', 'propPositions', 'performerPaths'] as const) {
+    if (prev[key] === next[key]) continue;
+    const rec: Record<string, unknown> = { ...base[key] };
+    for (const k of new Set([...Object.keys(prev[key]), ...Object.keys(next[key])])) {
+      if (prev[key][k] === next[key][k]) continue;
+      if (next[key][k]) rec[k] = next[key][k]; else delete rec[k];
+    }
+    result[key] = rec;
+  }
+  return result as HistorySnapshot;
+}
 
 function snapshotState(state: ShowState): HistorySnapshot {
   return {
@@ -292,12 +485,23 @@ function snapshotState(state: ShowState): HistorySnapshot {
     propPositions: JSON.parse(JSON.stringify(state.propPositions)),
     performerPaths: JSON.parse(JSON.stringify(state.performerPaths)),
     performerGroups: JSON.parse(JSON.stringify(state.performerGroups)),
+    audioSegments: JSON.parse(JSON.stringify(state.audioSegments)),
   };
 }
 
 // Compute what changed between two snapshots. Only changed keys are stored; null means deleted.
 function computePatch(from: HistorySnapshot, to: HistorySnapshot): HistoryPatch {
   const patch: HistoryPatch = {};
+
+  // Updates keep only the fields that changed, so undoing one never puts back old copies of
+  // fields a collaborator has edited since.
+  function fieldChanges<T extends { id: string }>(fromItem: T, toItem: T): Partial<T> {
+    const fields: Partial<T> = {};
+    for (const k of new Set([...Object.keys(fromItem), ...Object.keys(toItem)]) as Set<string & keyof T>) {
+      if (JSON.stringify(fromItem[k]) !== JSON.stringify(toItem[k])) fields[k] = toItem[k];
+    }
+    return fields;
+  }
 
   function diffArray<T extends { id: string }>(fromArr: T[], toArr: T[]): Record<string, ArrayPatchEntry<T>> | undefined {
     const fromMap = Object.fromEntries(fromArr.map(x => [x.id, x]));
@@ -306,7 +510,9 @@ function computePatch(from: HistorySnapshot, to: HistorySnapshot): HistoryPatch 
     let changed = false;
     for (const [id, item] of Object.entries(toMap)) {
       if (JSON.stringify(fromMap[id]) !== JSON.stringify(item)) {
-        diff[id] = { op: fromMap[id] !== undefined ? 'update' : 'insert', data: JSON.parse(JSON.stringify(item)) };
+        diff[id] = fromMap[id] !== undefined
+          ? { op: 'update', data: fieldChanges(fromMap[id], item) }
+          : { op: 'insert', data: JSON.parse(JSON.stringify(item)) };
         changed = true;
       }
     }
@@ -320,8 +526,29 @@ function computePatch(from: HistorySnapshot, to: HistorySnapshot): HistoryPatch 
   if (performers) patch.performers = performers;
   const props = diffArray(from.props, to.props);
   if (props) patch.props = props;
-  const formations = diffArray(from.formations, to.formations);
+  // Adding or deleting renumbers everything after it. That's a side effect, not an edit —
+  // applyOrderedPatch renumbers anyway — so only record order_index for real reorders.
+  function diffOrdered<T extends Ordered>(fromArr: T[], toArr: T[]): Record<string, ArrayPatchEntry<T>> | undefined {
+    const diff = diffArray(fromArr, toArr);
+    if (!diff) return undefined;
+    const toIds = new Set(toArr.map(x => x.id));
+    const fromIds = new Set(fromArr.map(x => x.id));
+    const keptBefore = fromArr.filter(x => toIds.has(x.id)).map(x => x.id).join();
+    const keptAfter = toArr.filter(x => fromIds.has(x.id)).map(x => x.id).join();
+    if (keptBefore === keptAfter) {
+      for (const [id, entry] of Object.entries(diff)) {
+        if (entry?.op !== 'update') continue;
+        delete entry.data.order_index;
+        if (Object.keys(entry.data).length === 0) delete diff[id];
+      }
+    }
+    return Object.keys(diff).length > 0 ? diff : undefined;
+  }
+
+  const formations = diffOrdered(from.formations, to.formations);
   if (formations) patch.formations = formations;
+  const audioSegments = diffOrdered(from.audioSegments, to.audioSegments);
+  if (audioSegments) patch.audioSegments = audioSegments;
   const performerGroups = diffArray(from.performerGroups, to.performerGroups);
   if (performerGroups) patch.performerGroups = performerGroups;
 
@@ -358,7 +585,7 @@ function applyArrayPatch<T extends { id: string }>(patch: Record<string, ArrayPa
   for (const item of current) {
     const entry = patch[item.id];
     if (entry === null) continue;       // deleted
-    result.push(entry ? entry.data : item); // updated or unchanged
+    result.push(entry ? { ...item, ...entry.data } : item); // updated or unchanged
   }
   for (const [id, entry] of Object.entries(patch)) {
     // Only re-insert items that A originally created; skip updates to remotely-deleted items.
@@ -369,6 +596,23 @@ function applyArrayPatch<T extends { id: string }>(patch: Record<string, ArrayPa
   return result;
 }
 
+// order_index is relative to the other items, and collaborators may have added or removed some
+// since the patch was recorded — so place by position, then renumber.
+function applyOrderedPatch<T extends Ordered>(patch: Record<string, ArrayPatchEntry<T>>, current: T[]): T[] {
+  const currentIds = new Set(current.map(x => x.id));
+  const merged = applyArrayPatch(patch, current);
+  const kept = merged
+    .filter(x => currentIds.has(x.id))
+    // On a tie, an item the patch moved goes ahead of one it knows nothing about.
+    .sort((a, b) => a.order_index - b.order_index || Number(!patch[a.id]) - Number(!patch[b.id]) || compareFormations(a, b));
+  const restored = merged.filter(x => !currentIds.has(x.id)).sort(compareFormations);
+  for (const x of restored) {
+    const offset = kept[0]?.order_index === -1 ? 1 : 0;
+    kept.splice(x.order_index === -1 ? 0 : x.order_index + offset, 0, x);
+  }
+  return reindexFormations(kept);
+}
+
 function applyPatch(patch: HistoryPatch, current: ShowState): Partial<ShowState> {
   const result: Partial<ShowState> = {};
 
@@ -377,7 +621,11 @@ function applyPatch(patch: HistoryPatch, current: ShowState): Partial<ShowState>
   if (patch.props !== undefined)
     result.props = applyArrayPatch(patch.props, current.props);
   if (patch.formations !== undefined)
-    result.formations = applyArrayPatch(patch.formations, current.formations).sort((a, b) => a.order_index - b.order_index);
+    result.formations = applyOrderedPatch(patch.formations, current.formations)
+      // A collaborator may have changed one of these two since; keep the pair valid.
+      .map(f => f.transition_duration > f.duration ? { ...f, transition_duration: f.duration } : f);
+  if (patch.audioSegments !== undefined)
+    result.audioSegments = applyOrderedPatch(patch.audioSegments, current.audioSegments);
   if (patch.performerGroups !== undefined)
     result.performerGroups = applyArrayPatch(patch.performerGroups, current.performerGroups);
 
@@ -459,16 +707,29 @@ function isPatchEmpty(patch: HistoryPatch): boolean {
   return patch.performers === undefined && patch.props === undefined &&
     patch.formations === undefined && patch.performerGroups === undefined &&
     patch.performerPositions === undefined && patch.propPositions === undefined &&
-    patch.performerPaths === undefined;
+    patch.performerPaths === undefined && patch.audioSegments === undefined;
 }
 
-// Broadcast formation/position changes produced by undo/redo so peers see them immediately.
-// Narrow enough that both a full ShowState (undo/redo) and a HistorySnapshot (pushHistory)
-// satisfy it structurally, since this only ever reads these three fields off either.
+// Broadcast changes so peers see them immediately. Narrow enough that both a full ShowState
+// (undo/redo) and a HistorySnapshot (pushHistory) satisfy it structurally.
 function broadcastHistoryChanges(
-  prev: Pick<ShowState, 'formations' | 'performerPositions' | 'propPositions'>,
-  next: Partial<Pick<ShowState, 'formations' | 'performerPositions' | 'propPositions'>>,
+  prev: HistorySnapshot,
+  next: Partial<HistorySnapshot>,
 ) {
+  noteLocalChange({ ...prev, show: null }, { ...prev, ...next, show: null });
+
+  // Before positions, which refer to these.
+  for (const key of ['performerGroups', 'performers', 'props', 'audioSegments'] as const) {
+    if (!next[key] || next[key] === prev[key]) continue;
+    const old = new Map((prev[key] as { id: string }[]).map(x => [x.id, x]));
+    const rows = (next[key] as { id: string }[]).flatMap(x => {
+      const before = old.get(x.id);
+      const fields = before ? changedFields(before, x) : x;
+      return fields ? [{ ...fields, id: x.id }] : [];
+    });
+    if (rows.length > 0) broadcast('Rows', key, rows);
+  }
+
   const nextFormations = next.formations;
   const nextPerfPos = next.performerPositions ?? prev.performerPositions;
   const nextPropPos = next.propPositions ?? prev.propPositions;
@@ -477,8 +738,13 @@ function broadcastHistoryChanges(
     const nextIds = new Set(nextFormations.map(f => f.id));
     for (const f of nextFormations) {
       const old = prev.formations.find(x => x.id === f.id);
-      if (!old || JSON.stringify(old) !== JSON.stringify(f)) {
-        (window as any).__spotlineBroadcastFormationUpsert?.({
+      if (old) {
+        // Only what changed: sending the rest could undo a collaborator's edit that's still
+        // on its way to us.
+        const fields = changedFields(old, f);
+        if (fields) broadcast('FormationUpsert', { id: f.id, ...fields });
+      } else {
+        broadcast('FormationUpsert', {
           ...f,
           performerPositions: Object.values(nextPerfPos)
             .filter(p => p.formation_id === f.id)
@@ -490,13 +756,13 @@ function broadcastHistoryChanges(
       }
     }
     for (const f of prev.formations) {
-      if (!nextIds.has(f.id)) (window as any).__spotlineBroadcastFormationDelete?.(f.id);
+      if (!nextIds.has(f.id)) broadcast('FormationDelete', f.id);
     }
     if (nextFormations.some(f => {
       const old = prev.formations.find(x => x.id === f.id);
       return old && old.order_index !== f.order_index;
     })) {
-      (window as any).__spotlineBroadcastFormationsReorder?.(
+      broadcast('FormationsReorder', 
         nextFormations.map(f => ({ id: f.id, order_index: f.order_index })),
       );
     }
@@ -519,7 +785,192 @@ function broadcastHistoryChanges(
       }
     }
   }
-  if (positionUpdates.length > 0) (window as any).__spotlineBroadcastPositions?.(positionUpdates);
+  if (positionUpdates.length > 0) broadcast('Positions', positionUpdates);
+
+  if (next.performerPaths) {
+    const pathUpdates: { key: string; path: { cpDx: number; cpDy: number } | null }[] = [];
+    for (const key of new Set([...Object.keys(prev.performerPaths), ...Object.keys(next.performerPaths)])) {
+      const path = next.performerPaths[key] ?? null;
+      if (JSON.stringify(prev.performerPaths[key] ?? null) !== JSON.stringify(path)) pathUpdates.push({ key, path });
+    }
+    if (pathUpdates.length > 0) broadcast('Paths', pathUpdates);
+  }
+}
+
+// Tells collaborators which existing rows we've edited, so their undo doesn't delete our work.
+function broadcastEdited(patch: HistoryPatch) {
+  const edited = new Set<string>();
+  const inserted = new Set<string>();
+  for (const key of ['formations', 'performers', 'props', 'performerGroups', 'audioSegments'] as const) {
+    for (const [id, entry] of Object.entries(patch[key] ?? {})) {
+      if (entry?.op === 'update') edited.add(id);
+      if (entry?.op === 'insert') inserted.add(id);
+    }
+  }
+  // Adding a performer places them in every formation; that isn't an edit to those formations.
+  const addRefs = (ids: string[]) => { if (!ids.some(id => inserted.has(id))) ids.forEach(id => edited.add(id)); };
+  for (const p of Object.values(patch.performerPositions ?? {})) if (p) addRefs([p.performer_id, p.formation_id]);
+  for (const p of Object.values(patch.propPositions ?? {})) if (p) addRefs([p.prop_id, p.formation_id]);
+  for (const k of Object.keys(patch.performerPaths ?? {})) addRefs([k.substring(0, 36), k.substring(74, 110)]);
+  if (edited.size > 0) broadcast('Edited', [...edited]);
+}
+
+// Splits a patch in two: the parts matching `held` ("<key> <id> [field]"), and the rest.
+function splitPatch(patch: HistoryPatch, held: Set<string>): { rest: HistoryPatch; taken: HistoryPatch } {
+  const out: { rest: Record<string, Record<string, unknown>>; taken: Record<string, Record<string, unknown>> } = { rest: {}, taken: {} };
+  const put = (side: 'rest' | 'taken', key: string, id: string, value: unknown) => { (out[side][key] ??= {})[id] = value; };
+  for (const [key, entries] of Object.entries(patch) as [string, Record<string, unknown>][]) {
+    for (const [id, entry] of Object.entries(entries)) {
+      const update = entry as { op?: string; data?: object } | null;
+      if (held.has(`${key} ${id}`)) put('taken', key, id, entry);
+      else if (update?.op !== 'update') put('rest', key, id, entry);
+      else {
+        const fields = Object.entries(update.data!);
+        const taken = fields.filter(([f]) => held.has(`${key} ${id} ${f}`));
+        const rest = fields.filter(([f]) => !held.has(`${key} ${id} ${f}`));
+        if (taken.length > 0) put('taken', key, id, { op: 'update', data: Object.fromEntries(taken) });
+        if (rest.length > 0) put('rest', key, id, { op: 'update', data: Object.fromEntries(rest) });
+      }
+    }
+  }
+  return out as { rest: HistoryPatch; taken: HistoryPatch };
+}
+
+// Finds the parts of an undo or redo that would overwrite something a collaborator has done
+// since. `expected` is the opposite patch: the values our own change left behind.
+function findConflicts(state: ShowState, patch: HistoryPatch, expected: HistoryPatch, since: number) {
+  const held = new Set<string>();
+  const names = new Set<string>();
+  let holdAll = false;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+  for (const key of LIST_KEYS) {
+    const current = new Map((state[key] as { id: string; name: string }[]).map(x => [x.id, x]));
+    const wanted = (expected[key] ?? {}) as Record<string, ArrayPatchEntry<{ id: string }>>;
+    const reordered: string[] = [];
+    for (const [id, entry] of Object.entries(patch[key] ?? {})) {
+      const item = current.get(id);
+      if (!item) continue;
+      if (entry === null) {
+        if ((editedByOthers.get(id) ?? 0) <= since) continue;
+        held.add(`${key} ${id}`);
+        names.add(item.name);
+        // Adding a formation can also change its neighbors' lengths, so it's all or nothing.
+        if (key === 'formations' || key === 'audioSegments') holdAll = true;
+      } else if (entry.op === 'update') {
+        const ours = wanted[id];
+        for (const [field, target] of Object.entries(entry.data)) {
+          if (field === 'order_index') { reordered.push(id); continue; }
+          const now = (item as unknown as Record<string, unknown>)[field];
+          const left = ours?.op === 'update' ? (ours.data as Record<string, unknown>)[field] : undefined;
+          if (same(now, left) || same(now, target) || !changedByOthers.has(`${key} ${id} ${field}`)) continue;
+          held.add(`${key} ${id} ${field}`);
+          names.add(item.name);
+        }
+      }
+    }
+    // Numbers shift whenever anyone adds or deletes, so compare the order itself.
+    if (reordered.some(id => changedByOthers.has(`${key} ${id} order_index`))) {
+      const orderIn = (get: (id: string) => number) => [...reordered].sort((a, b) => get(a) - get(b)).join();
+      const now = orderIn(id => (current.get(id) as unknown as Ordered).order_index);
+      const left = orderIn(id => (wanted[id] as unknown as { data: Ordered }).data.order_index);
+      if (now !== left) {
+        reordered.forEach(id => held.add(`${key} ${id} order_index`));
+        names.add(key === 'formations' ? 'The formation order' : key === 'audioSegments' ? 'The segment order' : 'The order');
+      }
+    }
+  }
+
+  const isRemoved = (id: string) => LIST_KEYS.some(key => patch[key]?.[id] === null);
+  const nameOf = (id: string) => [...state.performers, ...state.props].find(x => x.id === id)?.name;
+  for (const key of ['performerPositions', 'propPositions', 'performerPaths'] as const) {
+    const point = (v: unknown) => {
+      const p = v as { x?: number; y?: number; cpDx?: number; cpDy?: number } | null | undefined;
+      return p ? [p.x, p.y, p.cpDx, p.cpDy] : null;
+    };
+    for (const [k, target] of Object.entries(patch[key] ?? {})) {
+      const owner = k.substring(0, 36);
+      if (held.has(`performers ${owner}`) || held.has(`props ${owner}`)) { held.add(`${key} ${k}`); continue; }
+      if (isRemoved(owner) || isRemoved(k.substring(37, 73)) || isRemoved(k.substring(74, 110))) continue;
+      const now = point(state[key][k]);
+      if (same(now, point(expected[key]?.[k])) || same(now, point(target)) || !changedByOthers.has(`${key} ${k}`)) continue;
+      const name = nameOf(owner);
+      // Gone because the item or formation was deleted, not because it was changed.
+      if (!name || (!now && key !== 'performerPaths')) continue;
+      held.add(`${key} ${k}`);
+      names.add(name);
+    }
+  }
+  if (holdAll) {
+    for (const [key, entries] of Object.entries(patch)) for (const id of Object.keys(entries)) held.add(`${key} ${id}`);
+  }
+  return { held, names: [...names] };
+}
+
+// Undo and redo, which differ only in direction.
+function stepHistory(get: () => ShowState, set: (changes: Partial<ShowState>) => void, direction: 'undo' | 'redo') {
+  if (historyGroupOpen) return;
+  const state = get();
+  const undoing = direction === 'undo';
+  const index = undoing ? state.historyIndex : state.historyIndex + 1;
+  const entry = state.history[index];
+  if (!entry) return;
+
+  function apply(patch: HistoryPatch, history: HistoryEntry[], historyIndex: number) {
+    const before = get();
+    const changes = sanitize(applyPatch(patch, before), before);
+    set({ ...changes, ...fixSelection(before, changes), history, historyIndex });
+    broadcastHistoryChanges(before, changes);
+    broadcastEdited(patch);
+    LIST_KEYS.forEach(key => removeRows(key, removedIds(before, changes, key)));
+    scheduleAutoSave(get());
+  }
+
+  const [patch, opposite] = undoing ? [entry.reverse, entry.forward] : [entry.forward, entry.reverse];
+  // Redoing a delete: only edits made since it was undone count.
+  const { held, names } = findConflicts(state, patch, opposite, undoing ? 0 : entry.undoneAt ?? 0);
+  const { rest, taken } = splitPatch(patch, held);
+
+  // The held parts leave the history, so later undos and redos don't trip over them again.
+  const history = [...state.history];
+  const isEmpty = isPatchEmpty(rest);
+  if (isEmpty) history.splice(index, 1);
+  else {
+    const restOpposite = splitPatch(opposite, held).rest;
+    history[index] = undoing
+      ? { reverse: rest, forward: restOpposite, undoneAt: Date.now() }
+      : { forward: rest, reverse: restOpposite };
+  }
+  const historyIndex = undoing ? index - 1 : isEmpty ? state.historyIndex : index;
+  if (isEmpty) set({ history, historyIndex });
+  else apply(rest, history, historyIndex);
+  if (names.length === 0) return;
+
+  const showId = state.show?.id;
+  const listed = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+  const verb = undoing ? 'undone' : 'redone';
+  get().addToast(
+    names.length === 1
+      ? `${listed} wasn't ${verb} because someone else has changed it since.`
+      : `${listed} weren't ${verb} because someone else has changed them since.`,
+    'info',
+    {
+      label: undoing ? 'Undo anyway' : 'Redo anyway',
+      run: () => {
+        const now = get();
+        if (now.show?.id !== showId || historyGroupOpen) return;
+        // Recorded so that redo (or undo, after "Redo anyway") brings their version back.
+        const before = snapshotState(now);
+        const after = { ...before, ...sanitize(applyPatch(taken, now), now) };
+        const there = computePatch(before, after), back = computePatch(after, before);
+        if (isPatchEmpty(there) && isPatchEmpty(back)) return;
+        const at = now.historyIndex + 1;
+        const steps = [...now.history];
+        steps.splice(at, 0, undoing ? { reverse: there, forward: back, undoneAt: Date.now() } : { forward: there, reverse: back });
+        apply(taken, steps, undoing ? now.historyIndex : at);
+      },
+    },
+  );
 }
 
 export const useShowStore = create<ShowState & { persistAll: () => Promise<void> }>((set, get) => ({
@@ -599,6 +1050,14 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       return;
     }
 
+    // Save first, or loading would throw away anything still waiting (and show us rows we've
+    // deleted). Not forever, in case we're offline.
+    if (saveTimeout || dbQueueLength > 0) {
+      if (saveTimeout) clearTimeout(saveTimeout);
+      saveTimeout = null;
+      await Promise.race([get().persistAll(), new Promise(resolve => setTimeout(resolve, 10_000))]);
+    }
+
     try {
       // None of these depend on each other, so fire them all at once instead of one
       // round-trip at a time.
@@ -634,7 +1093,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       ]);
       const currentUserRole: ShowMemberRole | null = memberRow?.role ?? null;
 
-      const sortedFormations = (formations || []).slice().sort((a, b) => a.order_index - b.order_index);
+      const sortedFormations = (formations || []).slice().sort(compareFormations);
       const performerPositions: Record<string, PerformerPosition> = {};
       const performerPaths: Record<string, { cpDx: number; cpDy: number }> = {};
       (perfPositions || []).forEach(p => {
@@ -655,12 +1114,15 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
       const resolvedShow = signedData?.signedUrl ? { ...show, music_url: signedData.signedUrl } as any : show;
 
+      // Edited while this was loading: save that, then load again.
+      if (silent && saveTimeout && failedSaves === 0) return await get().loadShow(showId, opts);
+
       const priorActiveId = get().activeFormationId;
       const stillValid = silent && priorActiveId && (formations || []).some(f => f.id === priorActiveId);
 
       set({
         show: resolvedShow,
-        formations: formations || [],
+        formations: sortedFormations,
         performers: withOrderIndex(performers || []),
         props: withOrderIndex(props || []),
         performerPositions,
@@ -668,12 +1130,15 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         performerPaths,
         performerGroups: withOrderIndex(performerGroupsData || []),
         audioSegments: (audioSegsData || []).sort((a: any, b: any) => a.order_index - b.order_index),
-        activeFormationId: stillValid ? priorActiveId : (formations?.[0]?.id || null),
+        activeFormationId: stillValid ? priorActiveId : (sortedFormations[0]?.id || null),
         currentUserRole,
         history: [],
         historyIndex: -1,
         isLoading: false,
       });
+      resetSaved(get());
+      editedByOthers.clear();
+      changedByOthers.clear();
     } catch {
       if (!silent) set({ isLoading: false });
     }
@@ -715,7 +1180,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
           : Promise.resolve(null),
       ]);
 
-      const sortedFormations = (formations as any[] || []).slice().sort((a: any, b: any) => a.order_index - b.order_index);
+      const sortedFormations = (formations as any[] || []).slice().sort(compareFormations);
       const performerPositions: Record<string, PerformerPosition> = {};
       const performerPaths: Record<string, { cpDx: number; cpDy: number }> = {};
       (perfPositions || []).forEach((p: any) => {
@@ -738,7 +1203,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
       set({
         show: resolvedShow,
-        formations: formations || [],
+        formations: sortedFormations,
         performers: withOrderIndex(performers || []),
         props: withOrderIndex(props || []),
         performerPositions,
@@ -746,13 +1211,14 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         performerPaths,
         performerGroups: withOrderIndex(performerGroupsData || []),
         audioSegments: (audioSegsData || []).sort((a: any, b: any) => a.order_index - b.order_index),
-        activeFormationId: (formations as any[])?.[0]?.id || null,
+        activeFormationId: sortedFormations[0]?.id || null,
         currentUserRole: 'viewer',
         isPublicView: true,
         history: [],
         historyIndex: -1,
         isLoading: false,
       });
+      resetSaved(null);
     } catch {
       set({ isLoading: false });
     }
@@ -797,6 +1263,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       history: [],
       historyIndex: -1,
     });
+    resetSaved(get());
+    editedByOthers.clear();
+    changedByOthers.clear();
     return id;
   },
 
@@ -815,6 +1284,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   },
 
   updateStageConfig: (config: Partial<StageConfig>) => {
+    const before = get();
     set(s => {
       if (!s.show) return {};
       const oldCfg = s.show.stage_config;
@@ -835,6 +1305,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         propPositions: rescalePositions(s.propPositions),
       };
     });
+    broadcastHistoryChanges(before, { performerPositions: get().performerPositions, propPositions: get().propPositions });
     scheduleAutoSave(get());
   },
 
@@ -889,7 +1360,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performerPositions: newPerformerPositions,
       propPositions: newPropPositions,
     }));
-    (window as any).__spotlineBroadcastFormationUpsert?.({
+    broadcast('FormationUpsert', {
       ...formation,
       performerPositions: Object.values(newPerformerPositions)
         .filter(p => p.formation_id === id)
@@ -957,7 +1428,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performerPositions: newPerformerPositions,
       propPositions: newPropPositions,
     });
-    (window as any).__spotlineBroadcastFormationUpsert?.({
+    broadcast('FormationUpsert', {
       ...formation,
       performerPositions: Object.values(newPerformerPositions)
         .filter(p => p.formation_id === id)
@@ -1087,13 +1558,15 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const deletedDuration = state.formations[idx].duration;
     const remaining = reindexFormations(state.formations.filter(f => f.id !== id));
     if (!isLast && remaining.length > 0) {
-      const targetIdx = idx > 0 ? idx - 1 : 0;
-      // The starting formation has no real duration to absorb into — leave it alone.
+      let targetIdx = idx > 0 ? idx - 1 : 0;
+      // The starting formation has no real duration to absorb into — use the next one, so
+      // everything after still keeps its time.
+      if (remaining[targetIdx].order_index === -1 && idx > 0) targetIdx = idx;
       if (remaining[targetIdx].order_index !== -1) {
         remaining[targetIdx] = { ...remaining[targetIdx], duration: remaining[targetIdx].duration + deletedDuration };
       }
     }
-    const newActive = remaining.length > 0 ? remaining[Math.max(0, remaining.findIndex(f => f.id === state.activeFormationId) - 1)].id : null;
+    const newActive = nextActiveFormation(state.formations, remaining, state.activeFormationId);
     const newPerformerPositions = { ...state.performerPositions };
     const newPropPositions = { ...state.propPositions };
     const newPerformerPaths = { ...state.performerPaths };
@@ -1102,9 +1575,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     Object.keys(newPerformerPaths).forEach(k => { if (k.includes(`-${id}-`) || k.endsWith(`-${id}`)) delete newPerformerPaths[k]; });
     get().captureSnapshot();
     set({ formations: remaining, activeFormationId: newActive, performerPositions: newPerformerPositions, propPositions: newPropPositions, performerPaths: newPerformerPaths });
-    (window as any).__spotlineBroadcastFormationDelete?.(id);
+    broadcast('FormationDelete', id);
     get().pushHistory();
-    if (isSupabaseConfigured()) await supabase.from('formations').delete().eq('id', id);
+    removeRows('formations', [id]);
     scheduleAutoSave(get());
   },
 
@@ -1118,7 +1591,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const state = get();
     const idSet = new Set(ids);
     if (idSet.size === 0) return;
-    const sorted = [...state.formations].sort((a, b) => a.order_index - b.order_index);
+    const sorted = [...state.formations].sort(compareFormations);
     const remaining: Formation[] = [];
     let carry = 0;
     for (const f of sorted) {
@@ -1129,16 +1602,20 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         continue;
       }
       const last = remaining[remaining.length - 1];
-      if (carry > 0 && last.order_index !== -1) {
+      if (carry > 0 && last.order_index === -1) {
+        // The starting formation can't absorb time, so it goes forward instead.
+        remaining.push({ ...f, duration: f.duration + carry });
+        carry = 0;
+        continue;
+      }
+      if (carry > 0) {
         remaining[remaining.length - 1] = { ...last, duration: last.duration + carry };
       }
       carry = 0;
       remaining.push(f);
     }
     const reindexed = reindexFormations(remaining);
-    const newActive = reindexed.some(f => f.id === state.activeFormationId)
-      ? state.activeFormationId
-      : (reindexed.length > 0 ? reindexed[0].id : null);
+    const newActive = nextActiveFormation(state.formations, reindexed, state.activeFormationId);
     const newPerformerPositions = { ...state.performerPositions };
     const newPropPositions = { ...state.propPositions };
     const newPerformerPaths = { ...state.performerPaths };
@@ -1156,9 +1633,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       propPositions: newPropPositions,
       performerPaths: newPerformerPaths,
     });
-    idSet.forEach(id => (window as any).__spotlineBroadcastFormationDelete?.(id));
+    idSet.forEach(id => broadcast('FormationDelete', id));
     get().pushHistory();
-    if (isSupabaseConfigured()) await supabase.from('formations').delete().in('id', Array.from(idSet));
+    removeRows('formations', Array.from(idSet));
     scheduleAutoSave(get());
   },
 
@@ -1172,7 +1649,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const state = get();
     const anchor = state.activeFormationId;
     if (!anchor) { set({ selectedFormationIds: [id] }); return; }
-    const sorted = [...state.formations].filter(f => f.order_index !== -1).sort((a, b) => a.order_index - b.order_index);
+    const sorted = [...state.formations].filter(f => f.order_index !== -1).sort(compareFormations);
     const startFormation = state.formations.find(f => f.order_index === -1);
     const ordered = startFormation ? [startFormation, ...sorted] : sorted;
     const aIdx = ordered.findIndex(f => f.id === anchor);
@@ -1184,6 +1661,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   },
 
   updateFormation: (id: string, updates: Partial<Formation>) => {
+    const before = get().formations.find(f => f.id === id);
     get().captureSnapshot();
     set(s => ({
       formations: s.formations.map(f => {
@@ -1194,7 +1672,8 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       }),
     }));
     const updated = get().formations.find(f => f.id === id);
-    if (updated) (window as any).__spotlineBroadcastFormationUpsert?.(updated);
+    const fields = before && updated && changedFields(before, updated);
+    if (fields) broadcast('FormationUpsert', { id, ...fields });
     get().pushHistory();
     scheduleAutoSave(get());
   },
@@ -1213,7 +1692,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const updated = reindexFormations(merged);
     get().captureSnapshot();
     set({ formations: updated });
-    (window as any).__spotlineBroadcastFormationsReorder?.(updated.map(f => ({ id: f.id, order_index: f.order_index })));
+    broadcast('FormationsReorder', updated.map(f => ({ id: f.id, order_index: f.order_index })));
     get().pushHistory();
     scheduleAutoSave(get());
   },
@@ -1343,7 +1822,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       selectedItemIds: s.selectedItemIds.filter(x => x !== id),
     }));
     get().pushHistory();
-    if (isSupabaseConfigured()) await supabase.from('performers').delete().eq('id', id);
+    removeRows('performers', [id]);
     scheduleAutoSave(get());
   },
 
@@ -1438,7 +1917,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       selectedItemIds: s.selectedItemIds.filter(x => x !== id),
     }));
     get().pushHistory();
-    if (isSupabaseConfigured()) await supabase.from('props').delete().eq('id', id);
+    removeRows('props', [id]);
     scheduleAutoSave(get());
   },
 
@@ -1502,16 +1981,14 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         const prop = afterState.propPositions[`${id}-${afId}`];
         if (prop) nudgeUpdates.push({ type: 'prop', id, formationId: afId, x: prop.x, y: prop.y });
       });
-      if (nudgeUpdates.length > 0) (window as any).__spotlineBroadcastPositions?.(nudgeUpdates);
+      if (nudgeUpdates.length > 0) broadcast('Positions', nudgeUpdates);
     }
   },
 
   setPerformerPath: (performerId: string, fromFormationId: string, toFormationId: string, cpDx: number, cpDy: number) => {
     const key = `${performerId}-${fromFormationId}-${toFormationId}`;
     set(s => ({ performerPaths: { ...s.performerPaths, [key]: { cpDx, cpDy } } }));
-    if (isSupabaseConfigured()) {
-      schedulePathSave(performerId, toFormationId, cpDx, cpDy);
-    }
+    scheduleAutoSave(get());
   },
 
   clearPerformerPath: (performerId: string, fromFormationId: string, toFormationId: string) => {
@@ -1521,13 +1998,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       delete newPaths[key];
       return { performerPaths: newPaths };
     });
-    if (isSupabaseConfigured()) {
-      supabase.from('performer_positions')
-        .update({ cp_dx: 0, cp_dy: 0 })
-        .eq('performer_id', performerId)
-        .eq('formation_id', toFormationId)
-        .then(() => {});
-    }
+    scheduleAutoSave(get());
   },
 
   optimizeFormationTransition: (fromFormationId: string, toFormationId: string) => {
@@ -1776,7 +2247,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   // dragging each performer individually in every one of those formations.
   swapPerformersAcrossRange: (performerIdA, performerIdB, fromFormationId, toFormationId) => {
     const state = get();
-    const sorted = [...state.formations].filter(f => f.order_index !== -1).sort((a, b) => a.order_index - b.order_index);
+    const sorted = [...state.formations].filter(f => f.order_index !== -1).sort(compareFormations);
     const startFormation = state.formations.find(f => f.order_index === -1);
     const ordered = startFormation ? [startFormation, ...sorted] : sorted;
     const startIdx = ordered.findIndex(f => f.id === fromFormationId);
@@ -1867,7 +2338,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   copySelectedPerformers: () => {
     const state = get();
     if (!state.activeFormationId || !state.show) return;
-    const sortedForms = state.formations.slice().sort((a, b) => a.order_index - b.order_index);
+    const sortedForms = state.formations.slice().sort(compareFormations);
     const activeIdx = sortedForms.findIndex(f => f.id === state.activeFormationId);
     const nextFormationId = activeIdx < sortedForms.length - 1 ? sortedForms[activeIdx + 1].id : null;
     const items: SpotlineClipboardItem[] = [];
@@ -1989,7 +2460,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       }));
 
       // Apply departure paths to the next formation if present in the clipboard
-      const sortedForms = freshState.formations.slice().sort((a, b) => a.order_index - b.order_index);
+      const sortedForms = freshState.formations.slice().sort(compareFormations);
       const activeIdx = sortedForms.findIndex(f => f.id === afId);
       const nextFormationId = activeIdx < sortedForms.length - 1 ? sortedForms[activeIdx + 1].id : null;
       if (nextFormationId) {
@@ -2031,12 +2502,14 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performers: s.performers.map(p => p.group_id === id ? { ...p, group_id: undefined } : p),
     }));
     get().pushHistory();
-    if (isSupabaseConfigured()) await supabase.from('performer_groups').delete().eq('id', id);
+    removeRows('performerGroups', [id]);
     scheduleAutoSave(get());
   },
 
   updatePerformerGroup: (id: string, updates: Partial<PerformerGroup>) => {
+    const before = get();
     set(s => ({ performerGroups: s.performerGroups.map(g => g.id === id ? { ...g, ...updates } : g) }));
+    broadcastHistoryChanges(before, { performerGroups: get().performerGroups });
     scheduleAutoSave(get());
   },
 
@@ -2105,13 +2578,17 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const after = sorted.slice(insertAfterIdx + 1);
     const newSegments = [...before, seg, ...after].map((s, i) => ({ ...s, order_index: i }));
 
+    get().captureSnapshot();
     set({ audioSegments: newSegments, selectedAudioSegmentId: seg.id });
+    get().pushHistory();
     scheduleAutoSave(get());
   },
 
   updateAudioSegment: (id: string, changes: Partial<AudioSegment>) => {
     const { audioSegments } = get();
+    get().captureSnapshot();
     set({ audioSegments: audioSegments.map(s => s.id === id ? { ...s, ...changes } : s) });
+    get().pushHistory();
     scheduleAutoSave(get());
   },
 
@@ -2124,8 +2601,10 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     if (selectedAudioSegmentId === id) {
       nextSelected = (remaining[idx] ?? remaining[idx - 1] ?? null)?.id ?? null;
     }
+    get().captureSnapshot();
     set({ audioSegments: remaining, selectedAudioSegmentId: nextSelected });
-    if (isSupabaseConfigured()) await supabase.from('audio_segments').delete().eq('id', id);
+    get().pushHistory();
+    removeRows('audioSegments', [id]);
     scheduleAutoSave(get());
   },
 
@@ -2139,7 +2618,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const [removed] = sorted.splice(sourceIndex, 1);
     sorted.splice(destIndex, 0, removed);
     const updated = sorted.map((s, i) => ({ ...s, order_index: i }));
+    get().captureSnapshot();
     set({ audioSegments: updated });
+    get().pushHistory();
     scheduleAutoSave(get());
   },
 
@@ -2148,11 +2629,23 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   },
 
   captureSnapshot: () => {
+    if (historyGroupOpen) return;
     historyBaseline = snapshotState(get());
   },
 
+  beginHistoryGroup: () => {
+    get().captureSnapshot();
+    historyGroupOpen = true;
+  },
+
+  endHistoryGroup: () => {
+    if (!historyGroupOpen) return;
+    historyGroupOpen = false;
+    get().pushHistory();
+  },
+
   pushHistory: () => {
-    if (!historyBaseline) return;
+    if (!historyBaseline || historyGroupOpen) return;
     const state = get();
     const postSnapshot = snapshotState(state);
     const forward = computePatch(historyBaseline, postSnapshot);
@@ -2164,31 +2657,16 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     // broadcast whatever formations/positions it changed, so paste, "reset to previous formation",
     // arrange/mirror/rotate tools etc. show up live for collaborators too, the same as a drag does.
     broadcastHistoryChanges(baseline, postSnapshot);
+    broadcastEdited(forward);
     const newHistory = state.history.slice(0, state.historyIndex + 1);
     newHistory.push({ forward, reverse });
     if (newHistory.length > MAX_HISTORY) newHistory.shift();
     set({ history: newHistory, historyIndex: newHistory.length - 1 });
   },
 
-  undo: () => {
-    const state = get();
-    if (state.historyIndex < 0) return;
-    const entry = state.history[state.historyIndex];
-    const changes = sanitize(applyPatch(entry.reverse, state), state);
-    set({ ...changes, historyIndex: state.historyIndex - 1 });
-    broadcastHistoryChanges(state, changes);
-    scheduleAutoSave(get());
-  },
+  undo: () => stepHistory(get, set, 'undo'),
 
-  redo: () => {
-    const state = get();
-    if (state.historyIndex >= state.history.length - 1) return;
-    const nextEntry = state.history[state.historyIndex + 1];
-    const changes = sanitize(applyPatch(nextEntry.forward, state), state);
-    set({ ...changes, historyIndex: state.historyIndex + 1 });
-    broadcastHistoryChanges(state, changes);
-    scheduleAutoSave(get());
-  },
+  redo: () => stepHistory(get, set, 'redo'),
 
   uploadMusic: async (file: File) => {
     if (!file.type.startsWith('audio/')) {
@@ -2233,12 +2711,13 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     scheduleAutoSave(get());
   },
 
-  addToast: (message, type = 'info') => {
+  addToast: (message, type = 'info', action) => {
     const id = uuidv4();
-    set(s => ({ toasts: [...s.toasts, { id, message, type: type! }] }));
+    // Only the newest offer stays up, so its button is never ambiguous.
+    set(s => ({ toasts: [...(action ? s.toasts.filter(t => !t.action) : s.toasts), { id, message, type: type!, action }] }));
     setTimeout(() => {
       set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
-    }, 4000);
+    }, action ? 10_000 : 4000);
   },
 
   removeToast: (id) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),
@@ -2247,7 +2726,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
   setCurrentUserRole: (role) => set({ currentUserRole: role }),
 
-  persistAll: async () => {
+  persistAll: () => enqueueSave(async () => {
     const state = get();
     if (!state.show) return;
     set({ isSaving: true });
@@ -2269,39 +2748,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     }
 
     try {
-      // update, not upsert: this show already exists (created via a separate insert in
-      // createShow()), and upsert's INSERT-on-conflict compiles to an actual INSERT statement,
-      // which forces Postgres to also check the INSERT policy (owner_id = auth.uid()) — that
-      // rejects any editor who isn't the literal owner, even though they're allowed to update.
-      await supabase.from('shows').update({
-        ...state.show,
-        updated_at: new Date().toISOString(),
-      }).eq('id', state.show.id);
-
-      const pathByDest: Record<string, { cpDx: number; cpDy: number }> = {};
-      Object.entries(state.performerPaths).forEach(([key, path]) => {
-        // key = performerId-fromFormationId-toFormationId, each UUID is 36 chars
-        // positions: 0-35 performerId, 36 '-', 37-72 fromFormationId, 73 '-', 74-109 toFormationId
-        const performerId = key.substring(0, 36);
-        const toFormationId = key.substring(74);
-        pathByDest[`${performerId}-${toFormationId}`] = path;
-      });
-      const perfPositions = Object.entries(state.performerPositions).map(([key, pos]) => {
-        const path = pathByDest[key];
-        return { ...pos, cp_dx: path?.cpDx ?? 0, cp_dy: path?.cpDy ?? 0 };
-      });
-
-      await Promise.all([
-        state.formations.length ? supabase.from('formations').upsert(state.formations) : Promise.resolve(),
-        state.performers.length ? supabase.from('performers').upsert(state.performers) : Promise.resolve(),
-        state.props.length ? supabase.from('props').upsert(state.props) : Promise.resolve(),
-        perfPositions.length ? supabase.from('performer_positions').upsert(perfPositions, { onConflict: 'performer_id,formation_id' }) : Promise.resolve(),
-        Object.keys(state.propPositions).length ? supabase.from('prop_positions').upsert(Object.values(state.propPositions), { onConflict: 'prop_id,formation_id' }) : Promise.resolve(),
-        state.audioSegments.length ? supabase.from('audio_segments').upsert(state.audioSegments) : Promise.resolve(),
-        state.performerGroups.length ? supabase.from('performer_groups').upsert(state.performerGroups) : Promise.resolve(),
-      ]);
+      handleSaveResult(await saveChanges(state));
     } finally {
       set({ isSaving: false });
     }
-  },
+  }),
 }));
