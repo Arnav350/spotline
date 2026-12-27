@@ -16,7 +16,7 @@ import type { NavPanel } from './components/PropertyPanel';
 import ShortcutsModal from './components/ShortcutsModal';
 import AuthModal from './components/AuthModal';
 import Dashboard from './components/Dashboard';
-import { TIMELINE_HEIGHT, TOPBAR_HEIGHT } from './components/timeline/constants';
+import { SONG_ROW_HEIGHT, TIMELINE_HEIGHT, TOPBAR_HEIGHT } from './components/timeline/constants';
 
 function useWindowSize() {
   const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -53,7 +53,7 @@ function useSafeAreaInsets() {
 
 
 export default function App() {
-  const { show, loadShow, loadPublicShow, isPublicView, isLoading, viewMode, formations, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, removeToast, saveFailed, isSaving, persistAll, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
+  const { show, loadShow, loadPublicShow, isPublicView, isLoading, viewMode, formations, songs, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, removeToast, saveFailed, isSaving, persistAll, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
   const { session, loading: authLoading, initialize, user, profile } = useAuthStore();
   const { width, height } = useWindowSize();
   const safeArea = useSafeAreaInsets();
@@ -236,9 +236,10 @@ export default function App() {
 
   const sidebarWidth = isPublicView ? 0 : NAV_WIDTH + (sidebarPanel !== null ? CONTENT_WIDTH : 0);
   const canvasWidth = width - sidebarWidth;
+  const timelineHeight = TIMELINE_HEIGHT + (songs.length > 0 ? SONG_ROW_HEIGHT : 0);
   const timelineRowHeight = (isCompact
-    ? (timelineOpen ? TIMELINE_HEIGHT + TIMELINE_HANDLE_HEIGHT : TIMELINE_HANDLE_HEIGHT)
-    : TIMELINE_HEIGHT) + safeBottom;
+    ? (timelineOpen ? timelineHeight + TIMELINE_HANDLE_HEIGHT : TIMELINE_HANDLE_HEIGHT)
+    : timelineHeight) + safeBottom;
   const canvasHeight = height - (TOPBAR_HEIGHT + safeTop) - timelineRowHeight;
 
   if (view === 'loading') {
@@ -392,15 +393,15 @@ export default function App() {
                 {timelineOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
               </button>
               {timelineOpen && (
-                <div style={{ height: TIMELINE_HEIGHT }}>
-                  <FormationTimeline showAudioSegments={sidebarPanel === 'audio'} />
+                <div style={{ height: timelineHeight }}>
+                  <FormationTimeline showAudioSegments={sidebarPanel === 'audio'} showSongs={sidebarPanel === 'songs'} />
                 </div>
               )}
             </div>
           ) : (
             <div style={{ paddingBottom: isPublicView ? 'env(safe-area-inset-bottom)' : undefined }}>
-              <div style={{ height: TIMELINE_HEIGHT }}>
-                <FormationTimeline showAudioSegments={sidebarPanel === 'audio'} />
+              <div style={{ height: timelineHeight }}>
+                <FormationTimeline showAudioSegments={sidebarPanel === 'audio'} showSongs={sidebarPanel === 'songs'} />
               </div>
             </div>
           )}

@@ -210,6 +210,22 @@ create table if not exists audio_segments (
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- SONGS
+-- A song runs from its start_time until the next song starts. Which song a formation is in is
+-- worked out from its start time, never stored.
+-- ─────────────────────────────────────────────────────────────────────────────
+create table if not exists songs (
+  id          uuid primary key default gen_random_uuid(),
+  show_id     uuid not null references shows(id) on delete cascade,
+  name        text not null default 'Song',
+  start_time  numeric not null default 0,
+  color       text not null default '#0ea5e9',
+  bpm         numeric -- null means the show's BPM
+);
+
+create index if not exists songs_show_id_idx on songs(show_id);
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- REALTIME
 -- performer_positions and prop_positions are excluded — the app no longer
 -- subscribes to their CDC events (position sync happens via formation broadcasts).
@@ -244,6 +260,7 @@ alter table props               enable row level security;
 alter table performer_positions enable row level security;
 alter table prop_positions      enable row level security;
 alter table audio_segments      enable row level security;
+alter table songs               enable row level security;
 alter table show_public_links   enable row level security;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -576,6 +593,17 @@ create policy "Members can access audio_segments"
   on audio_segments for all using (is_show_member(show_id));
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- RLS POLICIES — songs
+-- ─────────────────────────────────────────────────────────────────────────────
+create policy "Members can read songs"
+  on songs for select using (is_show_member(show_id));
+
+create policy "Owners and editors can manage songs"
+  on songs for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- STORAGE POLICIES — audio bucket
 -- ─────────────────────────────────────────────────────────────────────────────
 create policy "Members can read audio"
@@ -610,6 +638,9 @@ create policy "Public can read performer_groups"
 
 create policy "Public can read audio_segments"
   on audio_segments for select using (is_public_show(show_id));
+
+create policy "Public can read songs"
+  on songs for select using (is_public_show(show_id));
 
 create policy "Public can read performer_positions"
   on performer_positions for select

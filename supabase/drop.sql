@@ -16,6 +16,7 @@ drop policy if exists "Members can delete audio" on storage.objects;
 -- Order matters: dependents before their parents.
 -- ─────────────────────────────────────────────────────────────────────────────
 drop table if exists audio_segments       cascade;
+drop table if exists songs                cascade;
 drop table if exists prop_positions       cascade;
 drop table if exists performer_positions  cascade;
 drop table if exists props                cascade;

@@ -8,6 +8,7 @@ export const MIN_DURATION = 0.3;
 export const TRANS_BAR_HEIGHT = 16;
 export const LEFT_PADDING = 12;
 export const SEGMENT_ROW_HEIGHT = 36;
+export const SONG_ROW_HEIGHT = 26;
 
 export const TOPBAR_HEIGHT = 48;
 export const TIMELINE_HEIGHT = 184;

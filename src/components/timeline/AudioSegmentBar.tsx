@@ -2,32 +2,31 @@ import { useState } from 'react';
 import type { AudioSegment } from '../../lib/types';
 import { useShowStore } from '../../store/showStore';
 import { colors, fontSize, fontWeight, radius, spacing } from '../../lib/theme';
-import { HANDLE_WIDTH, SEGMENT_ROW_HEIGHT, LEFT_PADDING, BAR_GAP } from './constants';
+import { HANDLE_WIDTH, SEGMENT_ROW_HEIGHT, BAR_GAP } from './constants';
 import { GripVertical } from 'lucide-react';
 
 interface AudioSegmentBarProps {
   segment: AudioSegment;
   index: number;
-  startTime: number;
-  effectivePPS: number;
+  // Where the visible part begins and ends, in pixels.
+  left: number;
+  right: number;
   isSelected: boolean;
   isEditable: boolean;
   isBeingDragged?: boolean;
   bpm?: number;
-  onResizeStart: (e: React.MouseEvent, segmentId: string, startX: number, startDur: number) => void;
+  // Left out when a folded song hides part of the segment.
+  onResizeStart?: (e: React.MouseEvent, segmentId: string, startX: number, startDur: number) => void;
   onReorderStart?: (e: React.MouseEvent, segmentId: string, origIndex: number) => void;
-  // Overrides the default left padding — wider when a starting formation (see
-  // addStartFormation) reserves extra gutter space at the very start of the timeline.
-  leftPadding?: number;
 }
 
-export function AudioSegmentBar({ segment, index, startTime, effectivePPS, isSelected, isEditable, isBeingDragged, bpm, onResizeStart, onReorderStart, leftPadding = LEFT_PADDING }: AudioSegmentBarProps) {
+export function AudioSegmentBar({ segment, index, left: barLeft, right, isSelected, isEditable, isBeingDragged, bpm, onResizeStart, onReorderStart }: AudioSegmentBarProps) {
   const { setSelectedAudioSegment } = useShowStore();
   const [hovered, setHovered] = useState(false);
 
   const gap = index === 0 ? 0 : BAR_GAP;
-  const left = leftPadding + startTime * effectivePPS + gap;
-  const width = Math.max(HANDLE_WIDTH + 20, segment.duration * effectivePPS - gap);
+  const left = barLeft + gap;
+  const width = Math.max(HANDLE_WIDTH + 20, right - left);
 
   const durationLabel = bpm && bpm > 0
     ? `${Math.round(segment.duration * bpm / 60)}ct`
@@ -101,7 +100,7 @@ export function AudioSegmentBar({ segment, index, startTime, effectivePPS, isSel
       </div>
 
       {/* Right resize handle — only in editable mode */}
-      {isEditable && (
+      {isEditable && onResizeStart && (
         <div
           style={{
             position: 'absolute',

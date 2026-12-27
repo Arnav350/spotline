@@ -16,6 +16,7 @@ import type {
   Shape,
   PerformerGroup,
   AudioSegment,
+  Song,
   ShowMemberRole,
 } from '../lib/types';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
@@ -27,6 +28,7 @@ import type { Ordered } from '../lib/formationOrder';
 import { APP_COLORS } from '../lib/colors';
 import { changedFields, hasUnsaved, noteLocalChange, noteRemoteChange, noteDatabaseRow, queueDelete, resetSaved, saveChanges, wasJustDeleted, withoutUnsaved, LIST_KEYS } from '../lib/showSync';
 import type { ListKey, SharedData } from '../lib/showSync';
+import { bpmAt, compareSongs, songAt, MIN_SONG_LENGTH } from '../lib/songs';
 import { cancelsOut, continuesTyping, describeStep } from '../lib/historySteps';
 
 
@@ -85,6 +87,14 @@ interface ShowState {
   performerPaths: Record<string, { cpDx: number; cpDy: number }>;
   audioSegments: AudioSegment[];
   selectedAudioSegmentId: string | null;
+  songs: Song[];
+  // False when songs couldn't be loaded: they can't be saved either, so adding is turned off.
+  songsAvailable: boolean;
+  // Folded songs are a personal view setting, remembered in this browser only.
+  foldedSongIds: string[];
+  // Kept up to date by the timeline, for the song list.
+  currentSongId: string | null;
+  trackLength: number;
   audioVolume: number;
   audioMuted: boolean;
   performerGroups: PerformerGroup[];
@@ -181,6 +191,13 @@ interface ShowState {
   deleteAudioSegment: (id: string) => Promise<void>;
   setSelectedAudioSegment: (id: string | null) => void;
   reorderAudioSegments: (sourceIndex: number, destIndex: number) => void;
+
+  addSongAt: (t: number) => void;
+  updateSong: (id: string, changes: Partial<Song>) => void;
+  deleteSong: (id: string) => void;
+  toggleSongFolded: (id: string) => void;
+  foldAllSongs: () => void;
+  unfoldAllSongs: () => void;
 
   setViewMode: (mode: '2d' | '3d') => void;
 
@@ -366,7 +383,7 @@ export function applyRemote(update: (s: ShowState) => Partial<ShowState>) {
   if (historyBaseline) historyBaseline = carryIntoSnapshot(historyBaseline, prev, next);
 }
 
-export type CastKey = 'performerGroups' | 'performers' | 'props' | 'audioSegments';
+export type CastKey = 'performerGroups' | 'performers' | 'props' | 'audioSegments' | 'songs';
 export type CastRow = { id: string; show_id?: string };
 
 // Applies rows a collaborator sent: new ones whole, edited ones as just the changed fields.
@@ -376,11 +393,16 @@ export function applyRemoteRows(key: CastKey, rows: CastRow[]) {
     const list = (s[key] as { id: string }[]).map(x => {
       const row = incoming.get(x.id);
       incoming.delete(x.id);
-      return row ? { ...x, ...withoutUnsaved(key, x, row) } : x;
+      if (!row) return x;
+      // Songs have no database updates to settle it later, so the newest message wins, even over
+      // an edit of ours that isn't saved yet.
+      return { ...x, ...(key === 'songs' ? row : withoutUnsaved(key, x, row)) };
     });
     // One without a show id is an edit to a row we no longer have.
     const merged = [...list, ...[...incoming.values()].filter(r => r.show_id)];
-    return { [key]: key === 'audioSegments' ? (merged as AudioSegment[]).sort(compareFormations) : merged };
+    if (key === 'audioSegments') (merged as AudioSegment[]).sort(compareFormations);
+    if (key === 'songs') (merged as Song[]).sort(compareSongs);
+    return { [key]: merged };
   });
 }
 
@@ -464,7 +486,7 @@ let historyGroupOpen = false;
 // Copies what a collaborator just changed into the baseline, so our undo step leaves it out.
 function carryIntoSnapshot(base: HistorySnapshot, prev: ShowState, next: ShowState): HistorySnapshot {
   const result = { ...base } as Record<keyof HistorySnapshot, unknown>;
-  for (const key of ['formations', 'performers', 'props', 'performerGroups', 'audioSegments'] as const) {
+  for (const key of LIST_KEYS) {
     if (prev[key] === next[key]) continue;
     const before = new Map((prev[key] as { id: string }[]).map(x => [x.id, x]));
     const after = new Map((next[key] as { id: string }[]).map(x => [x.id, x]));
@@ -475,6 +497,7 @@ function carryIntoSnapshot(base: HistorySnapshot, prev: ShowState, next: ShowSta
   }
   result.formations = [...result.formations as Formation[]].sort(compareFormations);
   result.audioSegments = [...result.audioSegments as AudioSegment[]].sort(compareFormations);
+  result.songs = [...result.songs as Song[]].sort(compareSongs);
   for (const key of ['performerPositions', 'propPositions', 'performerPaths'] as const) {
     if (prev[key] === next[key]) continue;
     const rec: Record<string, unknown> = { ...base[key] };
@@ -497,6 +520,7 @@ function snapshotState(state: ShowState): HistorySnapshot {
     performerPaths: JSON.parse(JSON.stringify(state.performerPaths)),
     performerGroups: JSON.parse(JSON.stringify(state.performerGroups)),
     audioSegments: JSON.parse(JSON.stringify(state.audioSegments)),
+    songs: JSON.parse(JSON.stringify(state.songs)),
   };
 }
 
@@ -562,6 +586,8 @@ function computePatch(from: HistorySnapshot, to: HistorySnapshot): HistoryPatch 
   if (audioSegments) patch.audioSegments = audioSegments;
   const performerGroups = diffArray(from.performerGroups, to.performerGroups);
   if (performerGroups) patch.performerGroups = performerGroups;
+  const songs = diffArray(from.songs, to.songs);
+  if (songs) patch.songs = songs;
 
   function diffRecord<T>(
     fromRec: Record<string, T>,
@@ -639,6 +665,8 @@ function applyPatch(patch: HistoryPatch, current: ShowState): Partial<ShowState>
     result.audioSegments = applyOrderedPatch(patch.audioSegments, current.audioSegments);
   if (patch.performerGroups !== undefined)
     result.performerGroups = applyArrayPatch(patch.performerGroups, current.performerGroups);
+  if (patch.songs !== undefined)
+    result.songs = applyArrayPatch(patch.songs, current.songs).sort(compareSongs);
 
   if (patch.performerPositions !== undefined) {
     const pos = { ...current.performerPositions };
@@ -718,7 +746,8 @@ function isPatchEmpty(patch: HistoryPatch): boolean {
   return patch.performers === undefined && patch.props === undefined &&
     patch.formations === undefined && patch.performerGroups === undefined &&
     patch.performerPositions === undefined && patch.propPositions === undefined &&
-    patch.performerPaths === undefined && patch.audioSegments === undefined;
+    patch.performerPaths === undefined && patch.audioSegments === undefined &&
+    patch.songs === undefined;
 }
 
 // Broadcast changes so peers see them immediately. Narrow enough that both a full ShowState
@@ -730,7 +759,7 @@ function broadcastHistoryChanges(
   noteLocalChange({ ...prev, show: null }, { ...prev, ...next, show: null });
 
   // Before positions, which refer to these.
-  for (const key of ['performerGroups', 'performers', 'props', 'audioSegments'] as const) {
+  for (const key of ['performerGroups', 'performers', 'props', 'audioSegments', 'songs'] as const) {
     if (!next[key] || next[key] === prev[key]) continue;
     const old = new Map((prev[key] as { id: string }[]).map(x => [x.id, x]));
     const rows = (next[key] as { id: string }[]).flatMap(x => {
@@ -817,7 +846,7 @@ function broadcastEdited(...patches: HistoryPatch[]) {
 
 function collectEdited(patch: HistoryPatch, edited: Set<string>) {
   const inserted = new Set<string>();
-  for (const key of ['formations', 'performers', 'props', 'performerGroups', 'audioSegments'] as const) {
+  for (const key of LIST_KEYS) {
     for (const [id, entry] of Object.entries(patch[key] ?? {})) {
       if (entry?.op === 'update') edited.add(id);
       if (entry?.op === 'insert') inserted.add(id);
@@ -925,6 +954,59 @@ function findConflicts(state: ShowState, patch: HistoryPatch, expected: HistoryP
 // An offer to force or skip a step only makes sense until something else happens.
 function dismissOffers(set: (update: (s: ShowState) => Partial<ShowState>) => void) {
   set(s => s.toasts.some(t => t.actions) ? { toasts: s.toasts.filter(t => !t.actions) } : {});
+}
+
+// Random color, avoiding the neighbors' so two in a row never match.
+function colorUnlike(...neighbors: (string | undefined)[]): string {
+  const pool = APP_COLORS.filter(c => !neighbors.includes(c));
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// When the formation at `index` starts (or the last one ends).
+function startOf(formations: Formation[], index: number): number {
+  return formations.slice(0, index).reduce((t, f) => t + f.duration, 0);
+}
+
+// Removes formations, giving their time to a neighbor so the rest don't move: the one before,
+// or the one after if there's none before. In a show with songs, one in the same song comes first,
+// so formations don't stretch from one song into another. Time at the very end is just dropped.
+function removeAndAbsorb(formations: Formation[], gone: Set<string>, songs: Song[]): Formation[] {
+  const songIds = formations.map((_, i) => songAt(songs, startOf(formations, i))?.id);
+  // The starting formation has no duration, so it can't take any.
+  const canAbsorb = (f: Formation) => !gone.has(f.id) && f.order_index !== -1;
+  const extra = new Map<number, number>();
+  formations.forEach((f, i) => {
+    if (!gone.has(f.id)) return;
+    const before = formations.findLastIndex((x, j) => j < i && canAbsorb(x));
+    const after = formations.findIndex((x, j) => j > i && canAbsorb(x));
+    if (after === -1) return;
+    const sameSong = [before, after].find(j => j !== -1 && songIds[j] === songIds[i]);
+    const target = sameSong ?? (before !== -1 ? before : after);
+    extra.set(target, (extra.get(target) ?? 0) + f.duration);
+  });
+  return formations.flatMap((f, i) => gone.has(f.id) ? [] : [extra.has(i) ? { ...f, duration: f.duration + extra.get(i)! } : f]);
+}
+
+const isTooClose = (songs: Song[], start: number) => songs.some(s => Math.abs(s.start_time - start) < MIN_SONG_LENGTH - 1e-6);
+
+const foldedKey = (showId: string) => `spotline-folded-songs:${showId}`;
+function loadFolded(showId: string): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(foldedKey(showId)) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+function setFolded(foldedSongIds: string[]) {
+  const { show } = useShowStore.getState();
+  if (show) localStorage.setItem(foldedKey(show.id), JSON.stringify(foldedSongIds));
+  useShowStore.setState({ foldedSongIds });
+}
+// Something was just added here, so it needs to be visible.
+function unfoldAt(t: number) {
+  const { songs, foldedSongIds } = useShowStore.getState();
+  const id = songAt(songs, t)?.id;
+  if (id && foldedSongIds.includes(id)) setFolded(foldedSongIds.filter(x => x !== id));
 }
 
 type SetState = (changes: Partial<ShowState> | ((s: ShowState) => Partial<ShowState>)) => void;
@@ -1073,6 +1155,11 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   performerPaths: {},
   audioSegments: [],
   selectedAudioSegmentId: null,
+  songs: [],
+  songsAvailable: true,
+  foldedSongIds: [],
+  currentSongId: null,
+  trackLength: 0,
   audioVolume: 1,
   audioMuted: false,
   performerGroups: [],
@@ -1118,6 +1205,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
           audioSegments: (data.audioSegments || [])
             .sort((a: any, b: any) => (a.order_index ?? a.start_time ?? 0) - (b.order_index ?? b.start_time ?? 0))
             .map((s: any, i: number) => ({ ...s, order_index: i, start_time: undefined })),
+          songs: (data.songs || []).sort(compareSongs),
+          songsAvailable: true,
+          foldedSongIds: loadFolded(showId),
           activeFormationId: stillValid ? priorActiveId : (data.formations?.[0]?.id || null),
           currentUserRole: 'owner',
           history: [],
@@ -1133,7 +1223,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
           music_url: null,
           music_filename: null,
         };
-        set({ show, isLoading: false });
+        set({ show, songs: [], songsAvailable: true, foldedSongIds: [], isLoading: false });
       }
       return;
     }
@@ -1156,6 +1246,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         { data: props },
         { data: audioSegsData },
         { data: performerGroupsData },
+        { data: songsData, error: songsError },
         { data: { user } },
       ] = await Promise.all([
         supabase.from('shows').select('*').eq('id', showId).maybeSingle(),
@@ -1164,6 +1255,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         supabase.from('props').select('*').eq('show_id', showId),
         supabase.from('audio_segments').select('*').eq('show_id', showId).order('order_index'),
         supabase.from('performer_groups').select('*').eq('show_id', showId),
+        supabase.from('songs').select('*').eq('show_id', showId),
         supabase.auth.getUser(),
       ]);
 
@@ -1227,6 +1319,10 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         performerPaths,
         performerGroups: withOrderIndex(performerGroupsData || []),
         audioSegments: (audioSegsData || []).sort((a: any, b: any) => a.order_index - b.order_index),
+        // If a reload can't get the songs, keep the ones already showing.
+        ...(songsError && silent
+          ? {}
+          : { songs: (songsData || []).sort(compareSongs), songsAvailable: !songsError, foldedSongIds: loadFolded(showId) }),
         activeFormationId: stillValid ? priorActiveId : (sortedFormations[0]?.id || null),
         currentUserRole,
         history: [],
@@ -1260,6 +1356,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         { data: props },
         { data: audioSegsData },
         { data: performerGroupsData },
+        { data: songsData },
       ] = await Promise.all([
         supabase.from('shows').select('*').eq('id', showId).maybeSingle(),
         supabase.from('formations').select('*').eq('show_id', showId).order('order_index'),
@@ -1267,6 +1364,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         supabase.from('props').select('*').eq('show_id', showId),
         supabase.from('audio_segments').select('*').eq('show_id', showId).order('order_index'),
         supabase.from('performer_groups').select('*').eq('show_id', showId),
+        supabase.from('songs').select('*').eq('show_id', showId),
       ]);
 
       const formationIds = (formations || []).map((f: any) => f.id);
@@ -1310,6 +1408,8 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         performerPaths,
         performerGroups: withOrderIndex(performerGroupsData || []),
         audioSegments: (audioSegsData || []).sort((a: any, b: any) => a.order_index - b.order_index),
+        songs: (songsData || []).sort(compareSongs),
+        foldedSongIds: loadFolded(showId),
         activeFormationId: sortedFormations[0]?.id || null,
         currentUserRole: 'viewer',
         isPublicView: true,
@@ -1357,6 +1457,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performerGroups: [],
       audioSegments: [],
       selectedAudioSegmentId: null,
+      songs: [],
+      songsAvailable: true,
+      foldedSongIds: [],
       activeFormationId: null,
       selectedItem: null,
       selectedItemIds: [],
@@ -1419,8 +1522,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     if (!state.show) return;
     const id = uuidv4();
     const orderIndex = state.formations.filter(f => f.order_index !== -1).length;
-    const bpm = state.show.bpm;
-    const defaultDuration = bpm && bpm > 0 ? (60 / bpm) * 8 : 8;
+    const startsAt = startOf(state.formations, state.formations.length);
+    const bpm = bpmAt(state.songs, state.show.bpm, startsAt);
+    const defaultDuration = bpm ? (60 / bpm) * 8 : 8;
     const formation: Formation = {
       id,
       show_id: state.show.id,
@@ -1463,6 +1567,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performerPositions: newPerformerPositions,
       propPositions: newPropPositions,
     }));
+    unfoldAt(startsAt);
     broadcast('FormationUpsert', {
       ...formation,
       performerPositions: Object.values(newPerformerPositions)
@@ -1551,8 +1656,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     if (srcIdx === -1) return;
     const src = state.formations[srcIdx];
     const newId = uuidv4();
-    const bpm = state.show.bpm;
-    const defaultDuration = bpm && bpm > 0 ? (60 / bpm) * 8 : 8;
+    const startsAt = startOf(state.formations, srcIdx + 1);
+    const bpm = bpmAt(state.songs, state.show.bpm, startsAt);
+    const defaultDuration = bpm ? (60 / bpm) * 8 : 8;
     const newFormation: Formation = {
       id: newId,
       show_id: state.show.id,
@@ -1590,6 +1696,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const reindexed = reindexFormations(updated);
     get().captureSnapshot();
     set({ formations: reindexed, activeFormationId: newId, performerPositions: newPerformerPositions, propPositions: newPropPositions });
+    unfoldAt(startsAt);
     get().pushHistory();
     scheduleAutoSave(get());
   },
@@ -1657,18 +1764,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     const state = get();
     const idx = state.formations.findIndex(f => f.id === id);
     if (idx === -1) return;
-    const isLast = idx === state.formations.length - 1;
-    const deletedDuration = state.formations[idx].duration;
-    const remaining = reindexFormations(state.formations.filter(f => f.id !== id));
-    if (!isLast && remaining.length > 0) {
-      let targetIdx = idx > 0 ? idx - 1 : 0;
-      // The starting formation has no real duration to absorb into — use the next one, so
-      // everything after still keeps its time.
-      if (remaining[targetIdx].order_index === -1 && idx > 0) targetIdx = idx;
-      if (remaining[targetIdx].order_index !== -1) {
-        remaining[targetIdx] = { ...remaining[targetIdx], duration: remaining[targetIdx].duration + deletedDuration };
-      }
-    }
+    const remaining = reindexFormations(removeAndAbsorb(state.formations, new Set([id]), state.songs));
     const newActive = nextActiveFormation(state.formations, remaining, state.activeFormationId);
     const newPerformerPositions = { ...state.performerPositions };
     const newPropPositions = { ...state.propPositions };
@@ -1685,39 +1781,13 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   },
 
   // Bulk version of deleteFormation, for the multi-select timeline selection — one history
-  // entry and one save instead of N. Generalizes the same "merge a deleted formation's
-  // duration into the nearest preceding kept one" rule to a run of deletions: a run merges
-  // into whatever remains just before it, or forward into the new first formation if the
-  // run is at the very start, or is simply dropped if it runs off the end — matching what a
-  // sequence of single deletes would do.
+  // entry and one save instead of N.
   deleteFormations: async (ids: string[]) => {
     const state = get();
     const idSet = new Set(ids);
     if (idSet.size === 0) return;
     const sorted = [...state.formations].sort(compareFormations);
-    const remaining: Formation[] = [];
-    let carry = 0;
-    for (const f of sorted) {
-      if (idSet.has(f.id)) { carry += f.duration; continue; }
-      if (remaining.length === 0) {
-        remaining.push(carry > 0 ? { ...f, duration: f.duration + carry } : f);
-        carry = 0;
-        continue;
-      }
-      const last = remaining[remaining.length - 1];
-      if (carry > 0 && last.order_index === -1) {
-        // The starting formation can't absorb time, so it goes forward instead.
-        remaining.push({ ...f, duration: f.duration + carry });
-        carry = 0;
-        continue;
-      }
-      if (carry > 0) {
-        remaining[remaining.length - 1] = { ...last, duration: last.duration + carry };
-      }
-      carry = 0;
-      remaining.push(f);
-    }
-    const reindexed = reindexFormations(remaining);
+    const reindexed = reindexFormations(removeAndAbsorb(sorted, idSet, state.songs));
     const newActive = nextActiveFormation(state.formations, reindexed, state.activeFormationId);
     const newPerformerPositions = { ...state.performerPositions };
     const newPropPositions = { ...state.propPositions };
@@ -1860,6 +1930,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       performerPositions: newPerformerPositions,
       propPositions: newPropPositions,
     });
+    unfoldAt(startOf(reindexed, srcIdx + 1));
     get().pushHistory();
     scheduleAutoSave(get());
   },
@@ -2648,12 +2719,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   addAudioSegment: () => {
     const state = get();
     if (!state.show) return;
-    const SEGMENT_COLORS = APP_COLORS;
     const sorted = [...state.audioSegments].sort((a, b) => a.order_index - b.order_index);
-
-    const bpm = state.show.bpm;
-    const beatDur = bpm && bpm > 0 ? 60 / bpm : 1;
-    const defaultDuration = beatDur * 8;
 
     const selIdx = state.selectedAudioSegmentId
       ? sorted.findIndex(s => s.id === state.selectedAudioSegmentId)
@@ -2661,20 +2727,17 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     // Insert right after the selected segment, or at the end if nothing's selected.
     const insertAfterIdx = selIdx >= 0 ? selIdx : sorted.length - 1;
 
-    // Random color, excluding either neighbor's so adjacent segments never match.
-    const prevColor = sorted[insertAfterIdx]?.color;
-    const nextColor = sorted[insertAfterIdx + 1]?.color;
-    const candidates = SEGMENT_COLORS.filter(c => c !== prevColor && c !== nextColor);
-    const pool = candidates.length > 0 ? candidates : SEGMENT_COLORS;
-    const newColor = pool[Math.floor(Math.random() * pool.length)];
+    const startsAt = sorted.slice(0, insertAfterIdx + 1).reduce((t, s) => t + s.duration, 0);
+    const bpm = bpmAt(state.songs, state.show.bpm, startsAt);
+    const beatDur = bpm ? 60 / bpm : 1;
 
     const seg: AudioSegment = {
       id: uuidv4(),
       show_id: state.show.id,
       name: 'Segment',
-      duration: defaultDuration,
+      duration: beatDur * 8,
       order_index: insertAfterIdx + 1,
-      color: newColor,
+      color: colorUnlike(sorted[insertAfterIdx]?.color, sorted[insertAfterIdx + 1]?.color),
     };
 
     const before = sorted.slice(0, insertAfterIdx + 1);
@@ -2726,6 +2789,75 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     get().pushHistory();
     scheduleAutoSave(get());
   },
+
+  addSongAt: (t: number) => {
+    const { show, songs, songsAvailable } = get();
+    if (!show || !songsAvailable) return;
+    // The first song would leave the time before it without one, so that becomes a song too.
+    const starts = songs.length > 0 ? [Math.max(0, t)] : t < MIN_SONG_LENGTH ? [0] : [0, t];
+    if (starts.some(start => isTooClose(songs, start))) {
+      get().addToast('Songs must start at least 1 second apart', 'warning');
+      return;
+    }
+    let all = songs;
+    for (const start of starts) {
+      let n = all.length + 1;
+      while (all.some(s => s.name === `Song ${n}`)) n++;
+      const next = all.find(s => s.start_time > start);
+      const song: Song = {
+        id: uuidv4(),
+        show_id: show.id,
+        name: `Song ${n}`,
+        start_time: start,
+        color: colorUnlike(songAt(all, start)?.color, next?.color),
+        bpm: null,
+      };
+      all = [...all, song].sort(compareSongs);
+    }
+    unfoldAt(starts.at(-1)!);
+    get().captureSnapshot();
+    set({ songs: all });
+    get().pushHistory();
+    scheduleAutoSave(get());
+  },
+
+  updateSong: (id: string, changes: Partial<Song>) => {
+    const { songs } = get();
+    const song = songs.find(s => s.id === id);
+    if (!song) return; // a collaborator may have just deleted it
+    if (changes.start_time !== undefined && isTooClose(songs.filter(s => s.id !== id), changes.start_time)) {
+      get().addToast('Songs must start at least 1 second apart', 'warning');
+      return;
+    }
+    if (!changedFields(song, { ...song, ...changes })) return;
+    get().captureSnapshot();
+    set({ songs: songs.map(s => s.id === id ? { ...s, ...changes } : s).sort(compareSongs) });
+    get().pushHistory();
+    scheduleAutoSave(get());
+  },
+
+  // Its formations stay: the time simply becomes part of the song before.
+  deleteSong: (id: string) => {
+    const { songs } = get();
+    const idx = songs.findIndex(s => s.id === id);
+    if (idx === -1) return;
+    get().captureSnapshot();
+    set({ songs: songs.filter(s => s.id !== id) });
+    get().pushHistory();
+    removeRows('songs', [id]);
+    scheduleAutoSave(get());
+    if (idx > 0) get().addToast(`${songs[idx].name}'s formations are now in ${songs[idx - 1].name}`);
+    else if (songs.length > 1) get().addToast(`${songs[idx].name}'s formations are no longer in a song`);
+  },
+
+  toggleSongFolded: (id: string) => {
+    const { foldedSongIds } = get();
+    setFolded(foldedSongIds.includes(id) ? foldedSongIds.filter(x => x !== id) : [...foldedSongIds, id]);
+  },
+
+  foldAllSongs: () => setFolded(get().songs.map(s => s.id)),
+
+  unfoldAllSongs: () => setFolded([]),
 
   setViewMode: (mode: '2d' | '3d') => {
     set({ viewMode: mode });
@@ -2862,6 +2994,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         performerPaths: state.performerPaths,
         performerGroups: state.performerGroups,
         audioSegments: state.audioSegments,
+        songs: state.songs,
       }));
       setTimeout(() => set({ isSaving: false }), 300);
       return;

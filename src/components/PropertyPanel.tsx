@@ -1,14 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Layers, Music, Users, Settings, Sparkles } from 'lucide-react';
+import { Layers, Music, ListMusic, Users, Settings, Sparkles } from 'lucide-react';
 import { useShowStore } from '../store/showStore';
 import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import { FormationPanel } from './panels/FormationPanel';
 import { AudioPanel } from './panels/AudioPanel';
+import { SongsPanel } from './panels/SongsPanel';
 import { CastPanel } from './panels/CastPanel';
 import { StagePanel } from './panels/StagePanel';
 import { AIPanel } from './panels/AIPanel';
 
-export type NavPanel = 'formation' | 'audio' | 'cast' | 'stage' | 'ai';
+export type NavPanel = 'formation' | 'audio' | 'songs' | 'cast' | 'stage' | 'ai';
 
 export const NAV_WIDTH = 88;
 export const CONTENT_WIDTH = 240;
@@ -16,6 +17,7 @@ export const CONTENT_WIDTH = 240;
 const NAV_ITEMS: { id: NavPanel; icon: React.ReactNode; label: string }[] = [
   { id: 'formation', icon: <Layers size={24} />, label: 'Formation' },
   { id: 'audio', icon: <Music size={24} />, label: 'Audio' },
+  { id: 'songs', icon: <ListMusic size={24} />, label: 'Songs' },
   { id: 'cast', icon: <Users size={24} />, label: 'Cast' },
   { id: 'stage', icon: <Settings size={24} />, label: 'Stage' },
   { id: 'ai', icon: <Sparkles size={24} />, label: 'AI' },
@@ -98,6 +100,7 @@ export default function PropertyPanel({ activePanel, onPanelChange }: PropertyPa
         <div style={{ width: CONTENT_WIDTH, flexShrink: 0, overflowY: 'auto', background: colors.bgPanel }}>
           {activePanel === 'formation' && <FormationPanel onClose={close} />}
           {activePanel === 'audio' && <AudioPanel onClose={close} />}
+          {activePanel === 'songs' && <SongsPanel onClose={close} />}
           {activePanel === 'cast' && <CastPanel onClose={close} />}
           {activePanel === 'stage' && <StagePanel onClose={close} />}
           {activePanel === 'ai' && <AIPanel onClose={close} />}
