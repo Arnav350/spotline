@@ -24,7 +24,9 @@
       "Bash(sed \"s#^try{await P\\\\[part\\\\]#P.dbg=async\\(\\)=>{ const st=\\(\\)=>p.evaluate\\(async\\(\\)=>{const {useShowStore}=await import\\('/src/store/showStore.ts'\\);const s=useShowStore.getState\\(\\);return JSON.stringify\\([s.performers.map\\(x=>x.name\\),s.saveFailed,s.currentUserRole,s.isSaving,s.loadError,s.toasts.map\\(t=>t.message\\)]\\)}\\); await go\\('?show='+S3\\); await w\\(1200\\); await p.locator\\('button',{hasText:/^Cast\\\\$/i}\\).first\\(\\).click\\(\\); db.show_members[3].role='viewer'; fail.add\\('performers:post'\\); log.length=0; await p.getByText\\('Add'\\).first\\(\\).click\\(\\); for\\(let i=0;i<8;i++\\){await w\\(500\\);console.log\\(await st\\(\\),log.splice\\(0\\).join\\(' '\\)\\)} console.log\\(db.performers.length\\); reset\\(\\); db.show_members[3].role='editor'; await go\\('?show='+S3\\); await w\\(1000\\); await p.locator\\('button',{hasText:/^Cast\\\\$/i}\\).first\\(\\).click\\(\\).catch\\(\\(\\)=>{}\\); db.show_members.splice\\(3,1\\); db.shows=db.shows.filter\\(s=>s.id!==S3\\); fail.add\\('performers:post'\\); await p.getByText\\('Add'\\).first\\(\\).click\\(\\); for\\(let i=0;i<6;i++\\){await w\\(500\\);console.log\\(await st\\(\\),log.splice\\(0\\).join\\(' '\\)\\)} };\\\\n&#\" ld.mjs)",
       "Bash(perl -e 'alarm 50; exec @ARGV' node ldd.mjs dbg)",
       "Bash(perl -e 'alarm 75; exec @ARGV' node ld.mjs viewer)",
-      "Bash(git rev-list *)"
+      "Bash(git rev-list *)",
+      "Bash(node w.mjs)",
+      "Bash(node x.mjs)"
     ]
   }
 }
