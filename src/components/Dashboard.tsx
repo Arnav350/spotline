@@ -2,17 +2,24 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Plus, MoreHorizontal, Trash2, LogOut, Users, Clock, FolderPlus, Folder, FolderOpen, ChevronRight } from 'lucide-react';
 import { useShowStore } from '../store/showStore';
 import { useAuthStore } from '../store/authStore';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { useCopyStore, startCopy, finishCopy, removeCopies } from '../store/copyStore';
+import { useEditableList } from '../hooks/useEditableList';
+import { supabase, isSupabaseConfigured, must, mustChange } from '../lib/supabase';
 import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import type { ShowWithRole, ShowFolderWithRole } from '../lib/types';
 import { timeAgo, fetchPreviewItems, fetchShows, fetchFolders, addShowToFolder, duplicateShow, type PreviewItem } from '../lib/dashboardHelpers';
 import InviteModal from './InviteModal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import type { Confirmation } from './ui/ConfirmDialog';
+import { Spinner } from './ui/Spinner';
 
 // --- StagePreview ---
 
-function StagePreview({ show, items }: { show: ShowWithRole; items: PreviewItem[] }) {
+// null while loading
+type Preview = PreviewItem[] | 'failed' | null;
+
+function StagePreview({ show, preview }: { show: ShowWithRole; preview: Preview }) {
+  const items = Array.isArray(preview) ? preview : [];
   const VW = 160, VH = 90, PAD = 6;
   const sc = show.stage_config || { width: 60, height: 40, divisionsX: 5, divisionsY: 5 };
   const stageAspect = sc.width / sc.height;
@@ -63,10 +70,36 @@ function StagePreview({ show, items }: { show: ShowWithRole; items: PreviewItem[
       {dots}
       {items.length === 0 && (
         <text x={VW / 2} y={VH / 2} textAnchor="middle" dominantBaseline="middle" fontSize={7} fill="rgba(255,255,255,0.12)" fontFamily="Inter, sans-serif">
-          No formations
+          {preview === null ? 'Loading…' : preview === 'failed' ? "Couldn't load preview" : 'No formations'}
         </text>
       )}
     </svg>
+  );
+}
+
+function BusyLabel({ label }: { label: string }) {
+  return (
+    <span role="status" style={{ display: 'flex', alignItems: 'center', gap: spacing.sm, fontSize: fontSize.md, color: colors.text }}>
+      <Spinner color={colors.accentLight} /> {label}
+    </span>
+  );
+}
+
+const cardStyle: React.CSSProperties = {
+  background: colors.bgCard, border: `1px solid ${colors.border}`,
+  borderRadius: radius.md, padding: spacing.xl,
+  position: 'relative', display: 'flex', flexDirection: 'column', gap: spacing.sm, userSelect: 'none',
+};
+
+// Stands in for a show that's still being duplicated.
+function CopyCard({ title }: { title: string }) {
+  return (
+    <div style={{ ...cardStyle, borderStyle: 'dashed' }}>
+      <div style={{ width: '100%', aspectRatio: '16/9', background: colors.bg, borderRadius: radius.sm, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <BusyLabel label="Duplicating…" />
+      </div>
+      <span style={{ fontSize: fontSize.lg, fontWeight: fontWeight.bold, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+    </div>
   );
 }
 
@@ -74,6 +107,7 @@ function StagePreview({ show, items }: { show: ShowWithRole; items: PreviewItem[
 
 interface ProjectCardProps {
   show: ShowWithRole;
+  busy?: string; // what's happening to it, such as "Deleting…"
   folders: ShowFolderWithRole[];
   onOpen: () => void;
   onDelete: () => void;
@@ -83,17 +117,17 @@ interface ProjectCardProps {
   onDuplicate: () => void;
 }
 
-function ProjectCard({ show, folders, onOpen, onDelete, onLeave, onRename, onMoveToFolder, onDuplicate }: ProjectCardProps) {
+function ProjectCard({ show, busy, folders, onOpen, onDelete, onLeave, onRename, onMoveToFolder, onDuplicate }: ProjectCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(show.title);
-  const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
+  const [preview, setPreview] = useState<Preview>(null);
   const [movingToFolder, setMovingToFolder] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    fetchPreviewItems(show.id).then(setPreviewItems);
+    fetchPreviewItems(show.id).then(setPreview, () => setPreview('failed'));
   }, [show.id]);
 
   useEffect(() => {
@@ -121,21 +155,26 @@ function ProjectCard({ show, folders, onOpen, onDelete, onLeave, onRename, onMov
 
   return (
     <div
+      inert={!!busy}
+      aria-busy={!!busy}
       onClick={(e) => {
         if (e.ctrlKey || e.metaKey) window.open(`/?show=${show.id}`, '_blank');
         else onOpen();
       }}
       style={{
-        background: colors.bgCard, border: `1px solid ${colors.border}`,
-        borderRadius: radius.md, padding: spacing.xl, cursor: 'pointer',
-        transition: 'border-color 0.15s, background 0.15s', position: 'relative',
-        display: 'flex', flexDirection: 'column', gap: spacing.sm, userSelect: 'none',
+        ...cardStyle, cursor: 'pointer',
+        transition: 'border-color 0.15s, background 0.15s',
       }}
       onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderMed; (e.currentTarget as HTMLElement).style.background = colors.bgCardHover; }}
       onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; (e.currentTarget as HTMLElement).style.background = colors.bgCard; }}
     >
+      {busy && (
+        <div style={{ position: 'absolute', inset: 0, zIndex: 1, borderRadius: radius.md, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <BusyLabel label={busy} />
+        </div>
+      )}
       <div style={{ width: '100%', aspectRatio: '16/9', background: colors.bg, borderRadius: radius.sm, border: `1px solid ${colors.borderSubtle}`, overflow: 'hidden' }}>
-        <StagePreview show={show} items={previewItems} />
+        <StagePreview show={show} preview={preview} />
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm }}>
@@ -224,7 +263,7 @@ function ProjectCard({ show, folders, onOpen, onDelete, onLeave, onRename, onMov
 
 interface SidebarItemProps {
   label: string;
-  count: number;
+  count: number | null; // null until it's known
   icon: React.ReactNode;
   active: boolean;
   onClick: () => void;
@@ -233,9 +272,10 @@ interface SidebarItemProps {
   onShare?: () => void;
   isOwner?: boolean;
   canShare?: boolean;
+  busy?: boolean;
 }
 
-function SidebarItem({ label, count, icon, active, onClick, onRename, onDelete, onShare, isOwner, canShare }: SidebarItemProps) {
+function SidebarItem({ label, count, icon, active, onClick, onRename, onDelete, onShare, isOwner, canShare, busy }: SidebarItemProps) {
   const effectiveCanShare = canShare ?? isOwner ?? false;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
@@ -269,7 +309,10 @@ function SidebarItem({ label, count, icon, active, onClick, onRename, onDelete, 
 
   return (
     <div
+      inert={busy}
+      aria-busy={busy}
       style={{
+        opacity: busy ? 0.5 : 1,
         display: 'flex', alignItems: 'center', gap: spacing.sm,
         padding: `${spacing.xs}px ${spacing.md}px`, borderRadius: radius.sm, cursor: 'pointer',
         background: active ? `${colors.accent}22` : 'transparent',
@@ -281,7 +324,7 @@ function SidebarItem({ label, count, icon, active, onClick, onRename, onDelete, 
       onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = colors.bgCard; }}
       onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
     >
-      <span style={{ flexShrink: 0, color: active ? colors.accent : colors.textFaint, display: 'flex', alignItems: 'center' }}>{icon}</span>
+      <span style={{ flexShrink: 0, color: active ? colors.accent : colors.textFaint, display: 'flex', alignItems: 'center' }}>{busy ? <Spinner /> : icon}</span>
       {renaming ? (
         <input
           ref={inputRef}
@@ -341,39 +384,73 @@ interface DashboardProps {
 type SelectedView = 'all' | 'unfiled' | string; // string = folder id
 
 export default function Dashboard({ onOpenShow }: DashboardProps) {
-  const { createShow } = useShowStore();
-  const { user, profile, signOut } = useAuthStore();
-  const [shows, setShows] = useState<ShowWithRole[]>([]);
-  const [folders, setFolders] = useState<ShowFolderWithRole[]>([]);
+  const { createShow, addToast } = useShowStore();
+  const { user, profile, signOut, signingOut } = useAuthStore();
+  const { copies, finished: copiesFinished } = useCopyStore();
+  const { items: allShows, setItems: setShows, edit: editShow } = useEditableList<ShowWithRole>();
+  const { items: folders, setItems: setFolders, edit: editFolder } = useEditableList<ShowFolderWithRole>();
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [busy, setBusy] = useState<Record<string, string>>({}); // by show or folder id
   const [shareFolder, setShareFolder] = useState<ShowFolderWithRole | null>(null);
   const [selectedView, setSelectedView] = useState<SelectedView>('all');
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const hasLoadedOnce = React.useRef(false);
 
-  useEffect(() => { loadAll(); }, [user]);
+  // Unfinished copies are shown by their placeholder instead.
+  const shows = allShows.filter(s => !copies.some(c => c.id === s.id));
+
+  useEffect(() => { loadAll(); }, [user, copiesFinished]);
+
+  const showError = (failure: string) => addToast(`${failure}. Check your connection and try again.`, 'error');
 
   async function loadAll() {
     if (!hasLoadedOnce.current) setLoading(true);
-    // Fetch shows first, then pass their folder_ids so fetchFolders can pick up
-    // folders the user can see via show membership (not just folder_members)
-    const showList = await fetchShows(user?.id || '');
-    const knownFolderIds = [...new Set(showList.map(s => s.folder_id).filter(Boolean) as string[])];
-    const folderList = await fetchFolders(user?.id || '', knownFolderIds);
-    setShows(showList);
-    setFolders(folderList);
-    hasLoadedOnce.current = true;
+    setLoadFailed(false);
+    const copied = useCopyStore.getState().copies.filter(c => c.done).map(c => c.id);
+    try {
+      // Fetch shows first, then pass their folder_ids so fetchFolders can pick up
+      // folders the user can see via show membership (not just folder_members)
+      const showList = await fetchShows(user?.id || '');
+      const knownFolderIds = [...new Set(showList.map(s => s.folder_id).filter(Boolean) as string[])];
+      const folderList = await fetchFolders(user?.id || '', knownFolderIds);
+      setShows(showList);
+      setFolders(folderList);
+      hasLoadedOnce.current = true;
+    } catch {
+      if (hasLoadedOnce.current) showError("Couldn't refresh your shows");
+      else setLoadFailed(true);
+    }
+    removeCopies(copied);
     setLoading(false);
   }
 
+  // Marks a show or folder as busy until the work is done.
+  async function whileBusy(id: string, label: string, failure: string, work: () => Promise<void>) {
+    setBusy(prev => ({ ...prev, [id]: label }));
+    try {
+      await work();
+    } catch {
+      showError(failure);
+    }
+    setBusy(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => key !== id)));
+  }
+
   async function handleCreate() {
-    const folderId = typeof selectedView === 'string' && selectedView !== 'all' && selectedView !== 'unfiled'
-      ? selectedView
-      : null;
-    const id = await createShow();
+    const folderId = selectedFolder?.id ?? null;
+    setCreating(true);
+    let id: string;
+    try {
+      id = await createShow();
+    } catch {
+      showError("Couldn't create the show");
+      setCreating(false);
+      return;
+    }
     if (folderId && isSupabaseConfigured()) {
-      await addShowToFolder(id, folderId, user?.id || '');
-      setShows(prev => prev.map(s => s.id === id ? { ...s, folder_id: folderId } : s));
+      await addShowToFolder(id, folderId).catch(() => addToast("The show was created, but couldn't be put in the folder. You'll find it in Unfiled.", 'error'));
     }
     window.history.pushState({}, '', `/?show=${id}`);
     onOpenShow(id);
@@ -381,40 +458,50 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
 
   async function handleCreateFolder() {
     if (!user || !isSupabaseConfigured()) return;
-    const { data } = await supabase
-      .from('show_folders')
-      .insert({ owner_id: user.id, title: 'New Folder' })
-      .select()
-      .single();
-    if (data) {
-      await supabase.from('folder_members').insert({ folder_id: data.id, user_id: user.id, role: 'owner' });
-      const newFolder = { ...data, role: 'owner' as const };
-      setFolders(prev => [...prev, newFolder]);
+    setCreatingFolder(true);
+    try {
+      const data = must(await supabase
+        .from('show_folders')
+        .insert({ owner_id: user.id, title: 'New Folder' })
+        .select()
+        .single());
+      const { error } = await supabase.from('folder_members').insert({ folder_id: data.id, user_id: user.id, role: 'owner' });
+      if (error) {
+        await supabase.from('show_folders').delete().eq('id', data.id);
+        throw error;
+      }
+      setFolders(prev => [...prev, { ...data, role: 'owner' as const }]);
       setSelectedView(data.id);
+    } catch {
+      showError("Couldn't create the folder");
     }
+    setCreatingFolder(false);
   }
 
   const titleOfShow = (showId: string) => shows.find(s => s.id === showId)?.title || 'Untitled Show';
+  const titleOfFolder = (folderId: string) => folders.find(f => f.id === folderId)?.title || 'Folder';
 
   function handleDeleteFolder(folderId: string) {
     setConfirmation({
-      title: `Delete folder “${folders.find(f => f.id === folderId)?.title || 'Folder'}”?`,
+      title: `Delete folder “${titleOfFolder(folderId)}”?`,
       message: "The shows inside won't be deleted. They'll move to Unfiled.",
       confirmLabel: 'Delete folder',
       onConfirm: () => deleteFolder(folderId),
     });
   }
 
-  async function deleteFolder(folderId: string) {
-    await supabase.from('show_folders').delete().eq('id', folderId);
-    setFolders(prev => prev.filter(f => f.id !== folderId));
-    setShows(prev => prev.map(s => s.folder_id === folderId ? { ...s, folder_id: null } : s));
-    if (selectedView === folderId) setSelectedView('all');
+  function deleteFolder(folderId: string) {
+    return whileBusy(folderId, 'Deleting…', `Couldn't delete “${titleOfFolder(folderId)}”`, async () => {
+      await mustChange(supabase.from('show_folders').delete({ count: 'exact' }).eq('id', folderId));
+      setFolders(prev => prev.filter(f => f.id !== folderId));
+      setShows(prev => prev.map(s => s.folder_id === folderId ? { ...s, folder_id: null } : s));
+      setSelectedView(view => view === folderId ? 'all' : view);
+    });
   }
 
-  async function handleRenameFolder(folderId: string, title: string) {
-    await supabase.from('show_folders').update({ title }).eq('id', folderId);
-    setFolders(prev => prev.map(f => f.id === folderId ? { ...f, title } : f));
+  function handleRenameFolder(folderId: string, title: string) {
+    editFolder(folderId, { title }, () => mustChange(supabase.from('show_folders').update({ title }, { count: 'exact' }).eq('id', folderId)))
+      .catch(() => showError(`Couldn't rename “${titleOfFolder(folderId)}”`));
   }
 
   function handleDelete(showId: string) {
@@ -426,17 +513,20 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
     });
   }
 
-  async function deleteShow(showId: string) {
-    if (isSupabaseConfigured()) {
-      const { data: files } = await supabase.storage.from('audio').list(showId);
-      if (files && files.length > 0) {
-        await supabase.storage.from('audio').remove(files.map(f => `${showId}/${f.name}`));
+  function deleteShow(showId: string) {
+    return whileBusy(showId, 'Deleting…', `Couldn't delete “${titleOfShow(showId)}”`, async () => {
+      if (isSupabaseConfigured()) {
+        // The music has to go first: once the show is gone, we're no longer allowed to delete it.
+        const files = must(await supabase.storage.from('audio').list(showId));
+        if (files && files.length > 0) {
+          must(await supabase.storage.from('audio').remove(files.map(f => `${showId}/${f.name}`)));
+        }
+        await mustChange(supabase.from('shows').delete({ count: 'exact' }).eq('id', showId));
+      } else {
+        localStorage.removeItem(`show-${showId}`);
       }
-      await supabase.from('shows').delete().eq('id', showId);
-    } else {
-      localStorage.removeItem(`show-${showId}`);
-    }
-    setShows(prev => prev.filter(s => s.id !== showId));
+      setShows(prev => prev.filter(s => s.id !== showId));
+    });
   }
 
   function handleLeave(showId: string) {
@@ -450,35 +540,46 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
 
   async function leaveShow(showId: string) {
     if (!user) return;
-    await supabase.from('show_members').delete().eq('show_id', showId).eq('user_id', user.id);
-    setShows(prev => prev.filter(s => s.id !== showId));
+    await whileBusy(showId, 'Leaving…', `Couldn't leave “${titleOfShow(showId)}”`, async () => {
+      await mustChange(supabase.from('show_members').delete({ count: 'exact' }).eq('show_id', showId).eq('user_id', user.id));
+      setShows(prev => prev.filter(s => s.id !== showId));
+    });
   }
 
-  async function handleRename(showId: string, title: string) {
-    if (isSupabaseConfigured()) {
-      await supabase.from('shows').update({ title }).eq('id', showId);
-    } else {
-      const key = `show-${showId}`;
-      const data = JSON.parse(localStorage.getItem(key) || '{}');
-      if (data.show) { data.show.title = title; localStorage.setItem(key, JSON.stringify(data)); }
-    }
-    setShows(prev => prev.map(s => s.id === showId ? { ...s, title } : s));
+  function handleRename(showId: string, title: string) {
+    editShow(showId, { title }, async () => {
+      if (isSupabaseConfigured()) {
+        await mustChange(supabase.from('shows').update({ title }, { count: 'exact' }).eq('id', showId));
+      } else {
+        const key = `show-${showId}`;
+        const data = JSON.parse(localStorage.getItem(key) || '{}');
+        if (data.show) { data.show.title = title; localStorage.setItem(key, JSON.stringify(data)); }
+      }
+    }).catch(() => showError(`Couldn't rename “${titleOfShow(showId)}”`));
   }
 
-  async function handleMoveToFolder(showId: string, folderId: string | null) {
-    await addShowToFolder(showId, folderId, user?.id || '');
-    setShows(prev => prev.map(s => s.id === showId ? { ...s, folder_id: folderId } : s));
+  function handleMoveToFolder(showId: string, folderId: string | null) {
+    editShow(showId, { folder_id: folderId }, () => addShowToFolder(showId, folderId))
+      .catch(() => showError(`Couldn't move “${titleOfShow(showId)}”`));
   }
 
   async function handleDuplicate(showId: string) {
     if (!user || !isSupabaseConfigured()) return;
     const src = shows.find(s => s.id === showId);
     if (!src) return;
-    const targetFolderId = src.folder_id ?? null;
-    const newId = await duplicateShow(showId, user.id, src.title);
-    if (!newId) return;
-    if (targetFolderId) await addShowToFolder(newId, targetFolderId, user.id);
-    await loadAll();
+    const copy = { id: crypto.randomUUID(), title: `Copy of ${src.title}`, folder_id: src.folder_id ?? null };
+    startCopy(copy);
+    try {
+      const { musicCopied } = await duplicateShow(showId, user.id, copy.id, copy.title);
+      if (!musicCopied) addToast(`“${copy.title}” is ready, but its music couldn't be copied. You'll need to upload it again.`, 'error');
+      if (copy.folder_id) {
+        await addShowToFolder(copy.id, copy.folder_id).catch(() => addToast(`“${copy.title}” is ready, but couldn't be put in the folder. You'll find it in Unfiled.`, 'error'));
+      }
+      finishCopy(copy.id);
+    } catch {
+      removeCopies([copy.id]);
+      showError(`Couldn't duplicate “${src.title}”`);
+    }
   }
 
   const unfiledShows = shows.filter(s => !s.folder_id);
@@ -488,6 +589,8 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
     : selectedView === 'unfiled'
     ? unfiledShows
     : shows.filter(s => s.folder_id === selectedView);
+
+  const visibleCopies = copies.filter(c => selectedView === 'all' || (c.folder_id ?? 'unfiled') === selectedView);
 
   const selectedFolder = typeof selectedView === 'string' && selectedView !== 'all' && selectedView !== 'unfiled'
     ? folders.find(f => f.id === selectedView)
@@ -528,7 +631,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
               </div>
               <span style={{ fontSize: fontSize.md, color: colors.textSecondary }}>{profile.display_name}</span>
             </div>
-            <button className="btn-ghost" style={{ fontSize: fontSize.md, padding: `${spacing.xs}px ${spacing.md}px` }} onClick={signOut}>Sign out</button>
+            <button className="btn-ghost" style={{ fontSize: fontSize.md, padding: `${spacing.xs}px ${spacing.md}px` }} onClick={signOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
           </div>
         )}
       </div>
@@ -546,7 +649,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
             {/* All Shows */}
             <SidebarItem
               label="All Shows"
-              count={shows.length}
+              count={loading || loadFailed ? null : shows.length}
               icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>}
               active={selectedView === 'all'}
               onClick={() => setSelectedView('all')}
@@ -586,6 +689,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
                       onDelete={() => handleDeleteFolder(folder.id)}
                       onShare={() => setShareFolder(folder)}
                       isOwner={folder.role === 'owner'}
+                      busy={!!busy[folder.id]}
                       canShare={folder.role === 'owner' || folder.role === 'editor'}
                     />
                   ))}
@@ -599,6 +703,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
             <div style={{ padding: `${spacing.sm}px ${spacing.md}px`, borderTop: `1px solid ${colors.border}` }}>
               <button
                 onClick={handleCreateFolder}
+                disabled={creatingFolder}
                 style={{
                   display: 'flex', alignItems: 'center', gap: spacing.sm, width: '100%',
                   padding: `${spacing.sm}px ${spacing.md}px`, fontSize: fontSize.md, color: colors.textMuted,
@@ -609,7 +714,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = colors.text; (e.currentTarget as HTMLElement).style.background = colors.bgCard; }}
                 onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = colors.textMuted; (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
               >
-                <FolderPlus size={13} /> New Folder
+                {creatingFolder ? <><Spinner size={13} /> Creating…</> : <><FolderPlus size={13} /> New Folder</>}
               </button>
             </div>
           )}
@@ -628,7 +733,7 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
                 <h1 style={{ margin: 0, fontSize: fontSize.xl, fontWeight: fontWeight.bold, color: colors.text }}>
                   {sectionTitle}
                 </h1>
-                <span style={{ fontSize: fontSize.sm, color: colors.textGhost }}>{visibleShows.length} show{visibleShows.length !== 1 ? 's' : ''}</span>
+                <span style={{ fontSize: fontSize.sm, color: colors.textGhost }}>{!loading && !loadFailed && `${visibleShows.length} show${visibleShows.length !== 1 ? 's' : ''}`}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm }}>
                 {(selectedFolder?.role === 'owner' || selectedFolder?.role === 'editor') && (
@@ -643,13 +748,14 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
                 )}
                 <button
                   onClick={handleCreate}
+                  disabled={creating}
                   style={{ display: 'flex', alignItems: 'center', gap: spacing.sm, padding: `${spacing.sm}px ${spacing.lg}px`, fontSize: fontSize.sm, fontWeight: fontWeight.medium, color: colors.text, border: 'none', borderRadius: radius.sm, cursor: 'pointer', background: `linear-gradient(135deg, ${colors.accent}, ${colors.accentDark})`, boxShadow: `0 0 20px rgba(124,58,237,0.2)`, flexShrink: 0, transition: 'opacity 0.12s, box-shadow 0.12s' }}
                   onMouseEnter={e => { e.currentTarget.style.opacity = '0.88'; e.currentTarget.style.boxShadow = '0 0 28px rgba(124,58,237,0.38)'; }}
                   onMouseLeave={e => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.boxShadow = '0 0 20px rgba(124,58,237,0.2)'; }}
                   onMouseDown={e => { e.currentTarget.style.opacity = '0.7'; }}
                   onMouseUp={e => { e.currentTarget.style.opacity = '0.88'; }}
                 >
-                  <Plus size={15} /> New Show
+                  {creating ? <><Spinner size={15} /> Creating…</> : <><Plus size={15} /> New Show</>}
                 </button>
               </div>
             </div>
@@ -657,9 +763,14 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
             {/* Content */}
             {loading ? (
               <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 80 }}>
-                <div style={{ width: 28, height: 28, borderRadius: '50%', border: `3px solid ${colors.border}`, borderTopColor: colors.accent, animation: 'spin 0.8s linear infinite' }} />
+                <Spinner size={28} color={colors.accent} />
               </div>
-            ) : visibleShows.length === 0 ? (
+            ) : loadFailed ? (
+              <div role="alert" style={{ textAlign: 'center', paddingTop: 80, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.lg }}>
+                <div style={{ fontSize: fontSize.md, color: colors.textSecondary }}>Couldn't load your shows. Check your connection and try again.</div>
+                <button className="btn-primary" onClick={loadAll}>Try again</button>
+              </div>
+            ) : visibleShows.length + visibleCopies.length === 0 ? (
               <div style={{ textAlign: 'center', paddingTop: 80, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.lg }}>
                 <div style={{ fontSize: 48 }}>
                   {selectedView === 'all' ? '🎭' : selectedView === 'unfiled' ? '📄' : '📁'}
@@ -678,21 +789,24 @@ export default function Dashboard({ onOpenShow }: DashboardProps) {
                 </div>
                 <button
                   onClick={handleCreate}
+                  disabled={creating}
                   style={{ marginTop: spacing.sm, padding: `${spacing.md}px ${spacing.xl}px`, fontSize: fontSize.md, fontWeight: fontWeight.medium, color: colors.text, border: 'none', borderRadius: radius.sm, cursor: 'pointer', background: `linear-gradient(135deg, ${colors.accent}, ${colors.accentDark})`, transition: 'opacity 0.12s, box-shadow 0.12s', boxShadow: '0 0 20px rgba(124,58,237,0.2)' }}
                   onMouseEnter={e => { e.currentTarget.style.opacity = '0.88'; e.currentTarget.style.boxShadow = '0 0 28px rgba(124,58,237,0.38)'; }}
                   onMouseLeave={e => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.boxShadow = '0 0 20px rgba(124,58,237,0.2)'; }}
                   onMouseDown={e => { e.currentTarget.style.opacity = '0.7'; }}
                   onMouseUp={e => { e.currentTarget.style.opacity = '0.88'; }}
                 >
-                  New Show
+                  {creating ? 'Creating…' : 'New Show'}
                 </button>
               </div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: spacing.lg }}>
+                {visibleCopies.map(copy => <CopyCard key={copy.id} title={copy.title} />)}
                 {visibleShows.map(show => (
                   <ProjectCard
                     key={show.id}
                     show={show}
+                    busy={busy[show.id]}
                     folders={folders}
                     onOpen={() => { window.history.pushState({}, '', `/?show=${show.id}`); onOpenShow(show.id); }}
                     onDelete={() => handleDelete(show.id)}

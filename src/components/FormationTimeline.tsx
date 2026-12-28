@@ -58,6 +58,7 @@ export default function FormationTimeline({ showAudioSegments = false, showSongs
     formatTime,
     loopEnabled, loopRange,
     setLoopRange, toggleLoopEnabled,
+    musicStatus,
   } = usePlayback();
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -178,14 +179,15 @@ export default function FormationTimeline({ showAudioSegments = false, showSongs
       }
       const mod = e.metaKey || e.ctrlKey;
       const state = useShowStore.getState();
-      if (mod && e.key === 'c' && state.selectedItemIds.length === 0 && !state.selectedItem) {
+      if (mod && e.key === 'c' && state.currentUserRole !== 'viewer' && state.selectedItemIds.length === 0 && !state.selectedItem) {
         e.preventDefault();
         state.selectAllItems();
         state.copySelectedPerformers();
         state.setSelectedItemIds([]);
         return;
       }
-      if (state.selectedItemIds.length > 0) return;
+      // With performers selected, the arrows nudge them instead, except for viewers.
+      if (state.selectedItemIds.length > 0 && state.currentUserRole !== 'viewer') return;
       const fs = formationsRef.current;
       const sf = state.formations.find(f => f.order_index === -1);
       const activeId = state.activeFormationId;
@@ -253,6 +255,7 @@ export default function FormationTimeline({ showAudioSegments = false, showSongs
       <TimelineControls
         isPlaying={isPlaying}
         hasMusic={!!show?.music_url}
+        musicStatus={musicStatus}
         audioTime={audioTime}
         audioDuration={audioDuration}
         timelineZoom={timelineZoom}

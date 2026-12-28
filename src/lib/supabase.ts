@@ -27,3 +27,17 @@ export const supabaseOnExit = createClient(url, key, {
   accessToken: async () => accessToken,
   global: { fetch: (input, init) => fetch(input, { ...init, keepalive: true }).catch(() => fetch(input, init)) },
 });
+
+// Queries report failures instead of throwing them, which makes them easy to miss.
+export function must<T>(result: { data: T; error: unknown }): T {
+  if (result.error) throw result.error;
+  return result.data;
+}
+
+// For updates and deletes made with { count: 'exact' }. The database silently skips rows we aren't
+// allowed to change, so changing nothing counts as a failure too.
+export async function mustChange(query: PromiseLike<{ error: unknown; count: number | null }>): Promise<void> {
+  const { error, count } = await query;
+  if (error) throw error;
+  if (count === 0) throw new Error('Nothing was changed');
+}

@@ -16,7 +16,10 @@ export function useKeyboardShortcuts(onShowShortcuts?: () => void) {
 
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      const isViewer = useShowStore.getState().currentUserRole === 'viewer';
+      if (isViewer && (meta || e.key === 'Backspace' || e.key === 'Delete')) return;
+
+      if (!isViewer && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         const state = useShowStore.getState();
         if (state.selectedItemIds.length > 0 && state.show) {
           e.preventDefault();

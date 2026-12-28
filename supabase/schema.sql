@@ -292,6 +292,16 @@ returns boolean language sql security definer stable as $$
   );
 $$;
 
+-- Runs as the DB owner because someone creating a show isn't a member yet, so they can't
+-- read the show's row through its own access rules.
+create or replace function is_show_creator(show_uuid uuid)
+returns boolean language sql security definer stable as $$
+  select exists (
+    select 1 from public.shows
+    where id = show_uuid and owner_id = auth.uid()
+  );
+$$;
+
 create or replace function is_public_show(show_uuid uuid)
 returns boolean language sql security definer stable as $$
   select exists (
@@ -387,8 +397,8 @@ returns table(token uuid, enabled boolean) language plpgsql security definer as 
 declare
   link record;
 begin
-  if not is_show_owner(p_show_id) then
-    raise exception 'Only show owners can manage public links';
+  if not is_show_owner_or_editor(p_show_id) then
+    raise exception 'Only show owners and editors can manage public links';
   end if;
   insert into show_public_links (show_id, created_by, enabled)
     values (p_show_id, auth.uid(), p_enabled)
@@ -501,6 +511,24 @@ create policy "Authenticated users can create shows"
 create policy "Owners can delete shows"
   on shows for delete using (is_show_owner(id));
 
+-- Editors can update shows, so without this an editor could make themselves the creator, leave,
+-- and add themselves back as an owner. auth.uid() is null in the SQL editor, so an admin can
+-- still change it there.
+create or replace function guard_show_creator()
+returns trigger language plpgsql as $$
+begin
+  if auth.uid() is not null and new.owner_id is distinct from old.owner_id then
+    raise exception 'The creator of a show can''t be changed.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_show_creator_guard on shows;
+create trigger on_show_creator_guard
+  before update of owner_id on shows
+  for each row execute function guard_show_creator();
+
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — show_members
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -510,8 +538,14 @@ create policy "Members can read show_members"
 create policy "Owners can manage show_members"
   on show_members for all using (is_show_owner(show_id));
 
+-- Only the show's creator can add themselves. Invites and folder sharing add people through
+-- their own functions.
 create policy "Allow insert own membership"
-  on show_members for insert with check (user_id = auth.uid());
+  on show_members for insert with check (user_id = auth.uid() and is_show_creator(show_id));
+
+-- Access that comes from a folder is still blocked by the on_show_member_folder_guard trigger.
+create policy "Members can leave shows"
+  on show_members for delete using (user_id = auth.uid() and role <> 'owner');
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — invitations
@@ -546,13 +580,13 @@ create policy "Owners and editors can update invitations"
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — show_public_links
--- Owners can manage their own link (insert/update/delete). Any show member can
+-- Owners and editors can manage the link (insert/update/delete). Any show member can
 -- read it, so editors/viewers can see and copy an enabled link. The
 -- security-definer RPCs (is_public_show, get_show_from_public_token) bypass RLS
 -- for the anonymous public-view flow.
 -- ─────────────────────────────────────────────────────────────────────────────
-create policy "Owners can manage public links"
-  on show_public_links for all using (is_show_owner(show_id));
+create policy "Owners and editors can manage public links"
+  on show_public_links for all using (is_show_owner_or_editor(show_id));
 
 create policy "Members can view public link"
   on show_public_links for select using (is_show_member(show_id));
@@ -560,37 +594,70 @@ create policy "Members can view public link"
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — formations, performers, props
 -- ─────────────────────────────────────────────────────────────────────────────
-create policy "Members can access formations"
-  on formations for all using (is_show_member(show_id));
+create policy "Members can read formations"
+  on formations for select using (is_show_member(show_id));
 
-create policy "Members can access performers"
-  on performers for all using (is_show_member(show_id));
+create policy "Owners and editors can manage formations"
+  on formations for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
 
-create policy "Members can access props"
-  on props for all using (is_show_member(show_id));
+create policy "Members can read performers"
+  on performers for select using (is_show_member(show_id));
+
+create policy "Owners and editors can manage performers"
+  on performers for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
+
+create policy "Members can read props"
+  on props for select using (is_show_member(show_id));
+
+create policy "Owners and editors can manage props"
+  on props for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — positions (look up show_id via formation)
 -- ─────────────────────────────────────────────────────────────────────────────
-create policy "Members can access performer_positions"
-  on performer_positions for all
-  using (is_show_member((select show_id from formations where id = formation_id)));
+create policy "Members can read performer_positions"
+  on performer_positions for select using (is_show_member((select show_id from formations where id = formation_id)));
 
-create policy "Members can access prop_positions"
+create policy "Owners and editors can manage performer_positions"
+  on performer_positions for all
+  using (is_show_owner_or_editor((select show_id from formations where id = formation_id)))
+  with check (is_show_owner_or_editor((select show_id from formations where id = formation_id)));
+
+create policy "Members can read prop_positions"
+  on prop_positions for select using (is_show_member((select show_id from formations where id = formation_id)));
+
+create policy "Owners and editors can manage prop_positions"
   on prop_positions for all
-  using (is_show_member((select show_id from formations where id = formation_id)));
+  using (is_show_owner_or_editor((select show_id from formations where id = formation_id)))
+  with check (is_show_owner_or_editor((select show_id from formations where id = formation_id)));
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — performer_groups
 -- ─────────────────────────────────────────────────────────────────────────────
-create policy "Members can access performer_groups"
-  on performer_groups for all using (is_show_member(show_id));
+create policy "Members can read performer_groups"
+  on performer_groups for select using (is_show_member(show_id));
+
+create policy "Owners and editors can manage performer_groups"
+  on performer_groups for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — audio_segments
 -- ─────────────────────────────────────────────────────────────────────────────
-create policy "Members can access audio_segments"
-  on audio_segments for all using (is_show_member(show_id));
+create policy "Members can read audio_segments"
+  on audio_segments for select using (is_show_member(show_id));
+
+create policy "Owners and editors can manage audio_segments"
+  on audio_segments for all
+  using (is_show_owner_or_editor(show_id))
+  with check (is_show_owner_or_editor(show_id));
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- RLS POLICIES — songs
@@ -610,13 +677,16 @@ create policy "Members can read audio"
   on storage.objects for select
   using (bucket_id = 'audio' and is_show_member((storage.foldername(name))[1]::uuid));
 
+-- The creator is checked too because a copied show's music can be uploaded before its members exist.
 create policy "Members can upload audio"
   on storage.objects for insert
-  with check (bucket_id = 'audio' and is_show_member((storage.foldername(name))[1]::uuid));
+  with check (bucket_id = 'audio' and (
+    is_show_owner_or_editor((storage.foldername(name))[1]::uuid) or is_show_creator((storage.foldername(name))[1]::uuid)
+  ));
 
 create policy "Members can delete audio"
   on storage.objects for delete
-  using (bucket_id = 'audio' and is_show_member((storage.foldername(name))[1]::uuid));
+  using (bucket_id = 'audio' and is_show_owner_or_editor((storage.foldername(name))[1]::uuid));
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- PUBLIC READ POLICIES — anonymous access for enabled public links
@@ -658,7 +728,8 @@ create policy "Public can read audio"
 -- FOLDER-AUTHORITATIVE SHOW ACCESS
 -- Folder membership is the single source of truth for show access within a
 -- shared folder: a user's role on a show in that folder always matches their
--- folder role, and it can't be overridden per-show. Three pieces work together:
+-- folder role, and it can't be overridden per-show. The exception is ownership: a show's only
+-- owner is its creator (see enforce_single_show_owner). Three pieces work together:
 --
 -- 1. guard_folder_managed_show_member: blocks direct role changes/removal on
 --    show_members for a folder-derived member, unless the write is coming from
@@ -739,6 +810,53 @@ drop trigger if exists on_folder_member_role_change on folder_members;
 create trigger on_folder_member_role_change
   after update of role on folder_members
   for each row execute function sync_folder_role_to_shows();
+
+-- Each show has one owner: its creator (shows.owner_id). Anyone else given "owner", such as a
+-- folder's owner on a show someone else made in that folder, becomes an editor. The creator always
+-- stays the owner, whatever their role in the folder. Shows with no creator recorded are left alone.
+create or replace function enforce_single_show_owner()
+returns trigger language plpgsql security definer as $$
+declare
+  v_creator uuid;
+begin
+  select owner_id into v_creator from public.shows where id = new.show_id;
+  if v_creator is null then return new; end if;
+  if new.user_id = v_creator then
+    new.role := 'owner';
+  elsif new.role = 'owner' then
+    new.role := 'editor';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_show_member_single_owner on show_members;
+create trigger on_show_member_single_owner
+  before insert or update of role on show_members
+  for each row execute function enforce_single_show_owner();
+
+-- Folder owners don't own the shows other people made in their folder, so they can't remove
+-- someone from those shows directly. Removing them from the folder does it here instead. People
+-- keep the shows they made. Deleting the whole folder doesn't take away anyone's access.
+create or replace function remove_folder_member_from_shows()
+returns trigger language plpgsql security definer as $$
+begin
+  if exists (select 1 from public.show_folders where id = old.folder_id) then
+    delete from public.show_members sm
+    using public.shows s
+    where s.id = sm.show_id
+      and s.folder_id = old.folder_id
+      and sm.user_id = old.user_id
+      and sm.role <> 'owner';
+  end if;
+  return old;
+end;
+$$;
+
+drop trigger if exists on_folder_member_removed on folder_members;
+create trigger on_folder_member_removed
+  after delete on folder_members
+  for each row execute function remove_folder_member_from_shows();
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- BLOCK DISPOSABLE EMAIL DOMAINS ON SIGNUP
