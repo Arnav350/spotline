@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import { X, Copy, Check, UserMinus, Folder } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { supabase, must, mustChange } from '../lib/supabase';
 import { useAuthStore } from '../store/authStore';
+import { useShowStore } from '../store/showStore';
 import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import type { Invitation, ShowMember, Profile, ShowMemberRole, ShowPublicLink } from '../lib/types';
 import { colorFromUserId } from '../lib/colors';
+import { Spinner } from './ui/Spinner';
 
 interface InviteModalProps {
   // Exactly one of showId or folderId must be provided
@@ -30,7 +32,12 @@ interface FolderMember {
 
 export default function InviteModal({ showId, showFolderId, folderId, folderTitle, folderRole, onClose }: InviteModalProps) {
   const { user } = useAuthStore();
+  const { addToast } = useShowStore();
   const isFolder = !!folderId;
+
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busyIds, setBusyIds] = useState<string[]>([]); // members and invitations being changed
 
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'editor' | 'viewer'>('editor');
@@ -53,49 +60,51 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
 
   useEffect(() => { loadData(); }, [showId, folderId]);
 
-  useEffect(() => {
-    if (!showId) return;
-    supabase.from('show_public_links').select('*').eq('show_id', showId).maybeSingle()
-      .then(({ data }) => setPublicLink(data));
-  }, [showId]);
+  const showError = (failure: string) => addToast(`${failure}. Check your connection and try again.`, 'error');
+
+  async function withProfiles<T extends { user_id: string }>(rows: T[]): Promise<(T & { profile?: Profile })[]> {
+    const profiles = rows.length ? must(await supabase.from('profiles').select('*').in('id', rows.map(m => m.user_id))) as Profile[] : [];
+    return rows.map(m => ({ ...m, profile: profiles.find(p => p.id === m.user_id) }));
+  }
 
   async function loadData() {
-    if (isFolder && folderId) {
-      const [{ data: memberRows }, { data: inviteRows }] = await Promise.all([
-        supabase.from('folder_members').select('*').eq('folder_id', folderId),
-        supabase.from('invitations').select('*').eq('folder_id', folderId).eq('status', 'pending'),
-      ]);
-      if (memberRows) {
-        const userIds = memberRows.map((m: any) => m.user_id);
-        const { data: profileRows } = userIds.length
-          ? await supabase.from('profiles').select('*').in('id', userIds)
-          : { data: [] };
-        const profileMap = Object.fromEntries((profileRows || []).map((p: any) => [p.id, p]));
-        setFolderMembers(memberRows.map((m: any) => ({ ...m, profile: profileMap[m.user_id] })));
+    setLoading(true);
+    setLoadFailed(false);
+    try {
+      if (isFolder && folderId) {
+        const [memberRes, inviteRes] = await Promise.all([
+          supabase.from('folder_members').select('*').eq('folder_id', folderId),
+          supabase.from('invitations').select('*').eq('folder_id', folderId).eq('status', 'pending'),
+        ]);
+        setFolderMembers(await withProfiles(must(memberRes) as FolderMember[]));
+        setInvitations(must(inviteRes) as Invitation[]);
+      } else if (showId) {
+        const [memberRes, inviteRes, linkRes, folderMemberRes] = await Promise.all([
+          supabase.from('show_members').select('*').eq('show_id', showId),
+          supabase.from('invitations').select('*').eq('show_id', showId).eq('status', 'pending'),
+          supabase.from('show_public_links').select('*').eq('show_id', showId).maybeSingle(),
+          showFolderId ? supabase.from('folder_members').select('user_id').eq('folder_id', showFolderId) : null,
+        ]);
+        setMembers(await withProfiles(must(memberRes) as ShowMember[]));
+        setInvitations(must(inviteRes) as Invitation[]);
+        setPublicLink(must(linkRes));
+        setFolderDerivedUserIds(new Set((folderMemberRes ? must(folderMemberRes) ?? [] : []).map(m => m.user_id)));
       }
-      if (inviteRows) setInvitations(inviteRows as Invitation[]);
-    } else if (showId) {
-      const [{ data: memberRows }, { data: inviteRows }] = await Promise.all([
-        supabase.from('show_members').select('*').eq('show_id', showId),
-        supabase.from('invitations').select('*').eq('show_id', showId).eq('status', 'pending'),
-      ]);
-      if (memberRows) {
-        const userIds = memberRows.map((m: any) => m.user_id);
-        const { data: profileRows } = userIds.length
-          ? await supabase.from('profiles').select('*').in('id', userIds)
-          : { data: [] };
-        const profileMap = Object.fromEntries((profileRows || []).map((p: any) => [p.id, p]));
-        setMembers(memberRows.map((m: any) => ({ ...m, profile: profileMap[m.user_id] })) as MemberWithProfile[]);
-      }
-      if (inviteRows) setInvitations(inviteRows as Invitation[]);
-
-      if (showFolderId) {
-        const { data: folderMemberRows } = await supabase.from('folder_members').select('user_id').eq('folder_id', showFolderId);
-        setFolderDerivedUserIds(new Set((folderMemberRows || []).map((m: any) => m.user_id)));
-      } else {
-        setFolderDerivedUserIds(new Set());
-      }
+    } catch {
+      setLoadFailed(true);
     }
+    setLoading(false);
+  }
+
+  // Marks a row as busy until the work is done.
+  async function whileBusy(id: string, failure: string, work: () => Promise<void>) {
+    setBusyIds(prev => [...prev, id]);
+    try {
+      await work();
+    } catch {
+      showError(failure);
+    }
+    setBusyIds(prev => prev.filter(b => b !== id));
   }
 
   async function handleInvite(e: React.FormEvent) {
@@ -135,59 +144,79 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
     setSending(false);
   }
 
-  async function handleRevoke(inviteId: string) {
-    const { error: err } = await supabase.from('invitations').update({ status: 'revoked' }).eq('id', inviteId);
-    if (err) { setError(err.message); return; }
-    setInvitations(prev => prev.filter(i => i.id !== inviteId));
+  const nameOf = (userId: string) =>
+    [...folderMembers, ...members].find(m => m.user_id === userId)?.profile?.display_name || 'this member';
+
+  function handleRevoke(inv: Invitation) {
+    return whileBusy(inv.id, `Couldn't revoke the invitation to ${inv.invitee_email}`, async () => {
+      await mustChange(supabase.from('invitations').update({ status: 'revoked' }, { count: 'exact' }).eq('id', inv.id));
+      setInvitations(prev => prev.filter(i => i.id !== inv.id));
+    });
   }
 
   async function handleRemoveMember(memberId: string, userId: string) {
     if (userId === user?.id) return;
-    setError(null);
-    if (isFolder) {
-      const { error: err } = await supabase.from('folder_members').delete().eq('id', memberId);
-      if (err) { setError(err.message); return; }
+    // Access derived from a folder can only be changed at the folder level (DB also enforces this).
+    if (!isFolder && folderDerivedUserIds.has(userId)) return;
+    const name = nameOf(userId);
+    await whileBusy(memberId, `Couldn't remove ${name}`, async () => {
+      if (!isFolder) {
+        await mustChange(supabase.from('show_members').delete({ count: 'exact' }).eq('id', memberId));
+        setMembers(prev => prev.filter(m => m.id !== memberId));
+        return;
+      }
+      await mustChange(supabase.from('folder_members').delete({ count: 'exact' }).eq('id', memberId));
       // Also remove from all shows in this folder
-      const { data: folderShows } = await supabase.from('shows').select('id').eq('folder_id', folderId);
-      if (folderShows && folderShows.length > 0) {
-        const showIds = folderShows.map((s: any) => s.id);
-        await supabase.from('show_members').delete().eq('user_id', userId).in('show_id', showIds);
+      try {
+        const showIds = (must(await supabase.from('shows').select('id').eq('folder_id', folderId)) ?? []).map(s => s.id);
+        if (showIds.length > 0) must(await supabase.from('show_members').delete().eq('user_id', userId).in('show_id', showIds));
+      } catch {
+        addToast(`${name} was removed from the folder, but still has access to its shows. Remove them from each show's Invite window.`, 'error');
       }
       setFolderMembers(prev => prev.filter(m => m.id !== memberId));
-    } else {
-      // Access derived from a folder can only be changed at the folder level (DB also enforces this).
-      if (folderDerivedUserIds.has(userId)) { setError('This member’s access comes from the folder. Manage them from the folder’s share settings instead.'); return; }
-      const { error: err } = await supabase.from('show_members').delete().eq('id', memberId);
-      if (err) { setError(err.message); return; }
-      setMembers(prev => prev.filter(m => m.id !== memberId));
-    }
+    });
   }
 
   async function handleChangeRole(memberId: string, newRole: ShowMemberRole, userId: string) {
-    setError(null);
-    if (isFolder) {
-      const { error: err } = await supabase.from('folder_members').update({ role: newRole }).eq('id', memberId);
-      if (err) { setError(err.message); return; }
-      setFolderMembers(prev => prev.map(m => m.id === memberId ? { ...m, role: newRole } : m));
-    } else {
-      if (folderDerivedUserIds.has(userId)) { setError('This member’s access comes from the folder. Manage them from the folder’s share settings instead.'); return; }
-      const { error: err } = await supabase.from('show_members').update({ role: newRole }).eq('id', memberId);
-      if (err) { setError(err.message); return; }
-      setMembers(prev => prev.map(m => m.id === memberId ? { ...m, role: newRole } : m));
-    }
+    if (!isFolder && folderDerivedUserIds.has(userId)) return;
+    const oldRole = displayMembers.find(m => m.id === memberId)!.role;
+    const show = (role: ShowMemberRole) => {
+      if (isFolder) setFolderMembers(prev => prev.map(m => m.id === memberId ? { ...m, role } : m));
+      else setMembers(prev => prev.map(m => m.id === memberId ? { ...m, role } : m));
+    };
+    show(newRole);
+    await whileBusy(memberId, `Couldn't change the role of ${nameOf(userId)}`, async () => {
+      try {
+        await mustChange(supabase.from(isFolder ? 'folder_members' : 'show_members').update({ role: newRole }, { count: 'exact' }).eq('id', memberId));
+      } catch (err) {
+        show(oldRole);
+        throw err;
+      }
+    });
   }
 
   async function handleTogglePublicLink(enabled: boolean) {
     if (!showId) return;
     setLinkLoading(true);
-    const { data } = await supabase.rpc('upsert_public_link', { p_show_id: showId, p_enabled: enabled });
-    if (data?.[0]) setPublicLink(prev => ({ ...(prev ?? { id: '', show_id: showId, created_at: '' }), ...data[0] }));
+    const { data, error: err } = await supabase.rpc('upsert_public_link', { p_show_id: showId, p_enabled: enabled });
+    if (err || !data?.[0]) showError(`Couldn't turn the public link ${enabled ? 'on' : 'off'}`);
+    else setPublicLink(prev => ({ ...(prev ?? { id: '', show_id: showId, created_at: '' }), ...data[0] }));
     setLinkLoading(false);
+  }
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      addToast("Couldn't copy the link. Your browser may be blocking it.", 'error');
+      return false;
+    }
   }
 
   async function handleCopyPublicLink() {
     if (!publicLink?.token) return;
-    await navigator.clipboard.writeText(`${window.location.origin}/?view=${publicLink.token}`);
+    if (!await copyText(`${window.location.origin}/?view=${publicLink.token}`)) return;
     setLinkCopied(true);
     setTimeout(() => setLinkCopied(false), 2000);
   }
@@ -197,7 +226,7 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
   }
 
   async function copyLink(token: string) {
-    await navigator.clipboard.writeText(getInviteLink(token));
+    if (!await copyText(getInviteLink(token))) return;
     setCopied(token);
     setTimeout(() => setCopied(null), 2000);
   }
@@ -231,17 +260,31 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
         )}
 
         <div style={{ flex: 1, overflowY: 'auto', padding: `${spacing.lg}px ${spacing.xl}px`, display: 'flex', flexDirection: 'column', gap: spacing.xl }}>
+          {loading ? (
+            <div role="status" aria-label="Loading" style={{ display: 'flex', justifyContent: 'center', padding: spacing.xl }}>
+              <Spinner size={24} color={colors.accent} />
+            </div>
+          ) : loadFailed ? (
+            <div role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.md, padding: spacing.xl, fontSize: fontSize.md, color: colors.textSecondary }}>
+              Couldn't load who this is shared with.
+              <button className="btn-primary" onClick={loadData}>Try again</button>
+            </div>
+          ) : (<>
           {/* Public link — show only */}
-          {!isFolder && (isOwner || publicLink?.enabled) && (
+          {!isFolder && (canInvite || publicLink?.enabled) && (
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, marginBottom: publicLink?.enabled ? spacing.sm : 0 }}>
                 <div>
                   <label className="panel-label" style={{ marginBottom: -4 }}>Public link</label>
                   <span style={{ fontSize: fontSize.sm, color: colors.textSecondary }}>Anyone with the link can view</span>
                 </div>
-                {isOwner && (
+                {canInvite && (
                   <button
                     disabled={linkLoading}
+                    role="switch"
+                    aria-checked={publicLink?.enabled ?? false}
+                    aria-label="Public link"
+                    aria-busy={linkLoading}
                     onClick={() => handleTogglePublicLink(!(publicLink?.enabled ?? false))}
                     style={{
                       width: 36, height: 20, borderRadius: radius.xl, border: 'none',
@@ -254,7 +297,10 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
                       position: 'absolute', top: 2, left: publicLink?.enabled ? 18 : 2,
                       width: 16, height: 16, borderRadius: '50%', background: 'white',
                       transition: 'left 0.2s',
-                    }} />
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    }}>
+                      {linkLoading && <Spinner size={12} color={colors.accent} />}
+                    </div>
                   </button>
                 )}
               </div>
@@ -312,7 +358,7 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
                   disabled={sending || !email.trim()}
                   style={{ padding: `0 ${spacing.md}px`, fontSize: fontSize.sm, fontWeight: fontWeight.medium, color: colors.text, border: 'none', borderRadius: radius.sm, cursor: sending ? 'not-allowed' : 'pointer', background: sending ? colors.borderMed : colors.accent, flexShrink: 0, whiteSpace: 'nowrap' }}
                 >
-                  {sending ? '…' : 'Invite'}
+                  {sending ? 'Inviting…' : 'Invite'}
                 </button>
               </form>
               {error && <div style={{ marginTop: spacing.sm, fontSize: fontSize.sm, color: colors.danger }}>{error}</div>}
@@ -338,8 +384,8 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
                       {copied === inv.token ? <Check size={14} /> : <Copy size={14} />}
                     </button>
                     {canInvite && (
-                      <button className="btn-icon" onClick={() => handleRevoke(inv.id)} title="Revoke invite" style={{ color: colors.textMuted }}>
-                        <X size={14} />
+                      <button className="btn-icon" onClick={() => handleRevoke(inv)} disabled={busyIds.includes(inv.id)} title="Revoke invite" style={{ color: colors.textMuted }}>
+                        {busyIds.includes(inv.id) ? <Spinner /> : <X size={14} />}
                       </button>
                     )}
                   </div>
@@ -378,6 +424,7 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
                       <select
                         className="panel-input"
                         value={m.role}
+                        disabled={busyIds.includes(m.id)}
                         onChange={e => handleChangeRole(m.id, e.target.value as ShowMemberRole, m.user_id)}
                         style={{ width: 90, padding: `${spacing.xs}px ${spacing.sm}px`, fontSize: fontSize.sm }}
                       >
@@ -390,8 +437,8 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
                       </span>
                     )}
                     {canEditThisMember && (
-                      <button className="btn-icon" onClick={() => handleRemoveMember(m.id, m.user_id)} title="Remove member" style={{ color: colors.textMuted }}>
-                        <UserMinus size={14} />
+                      <button className="btn-icon" onClick={() => handleRemoveMember(m.id, m.user_id)} disabled={busyIds.includes(m.id)} title="Remove member" style={{ color: colors.textMuted }}>
+                        {busyIds.includes(m.id) ? <Spinner /> : <UserMinus size={14} />}
                       </button>
                     )}
                   </div>
@@ -399,6 +446,7 @@ export default function InviteModal({ showId, showFolderId, folderId, folderTitl
               })}
             </div>
           </div>
+          </>)}
         </div>
       </div>
     </div>

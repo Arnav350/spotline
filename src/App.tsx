@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { ChevronUp, ChevronDown } from 'lucide-react';
-import { useShowStore, flushPendingAutoSave } from './store/showStore';
+import { useIsViewer, useShowStore, flushPendingAutoSave } from './store/showStore';
 import { useAuthStore } from './store/authStore';
-import { isSupabaseConfigured, supabase } from './lib/supabase';
-import { colors, fontSize, fontWeight, radius } from './lib/theme';
+import { isSupabaseConfigured, must, supabase } from './lib/supabase';
+import { colors, fontSize, fontWeight } from './lib/theme';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import TopBar from './components/TopBar';
 import { Notice } from './components/ui/Notice';
+import { FullScreenMessage } from './components/ui/Spinner';
+import { Toasts } from './components/ui/Toasts';
 import StageCanvas from './components/StageCanvas';
 import Stage3D from './components/Stage3D';
 import FormationTimeline from './components/FormationTimeline';
@@ -53,13 +55,14 @@ function useSafeAreaInsets() {
 
 
 export default function App() {
-  const { show, loadShow, loadPublicShow, isPublicView, isLoading, viewMode, formations, songs, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, removeToast, saveFailed, isSaving, persistAll, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
+  const isViewer = useIsViewer();
+  const { show, loadShow, loadPublicShow, isPublicView, isLoading, loadError, viewMode, formations, songs, activeFormationId, pendingTransitionDuration, setSelectedAudioSegment, setLocalUser, toasts, addToast, removeToast, saveFailed, isSaving, persistAll, realtimeConnected, setAnimationState, setRawAnimProgress, endAnimation } = useShowStore();
   const { session, loading: authLoading, initialize, user, profile } = useAuthStore();
   const { width, height } = useWindowSize();
   const safeArea = useSafeAreaInsets();
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [sidebarPanel, setSidebarPanel] = useState<NavPanel | null>('formation');
-  const [view, setView] = useState<'loading' | 'auth' | 'dashboard' | 'show'>('loading');
+  const [view, setView] = useState<'loading' | 'auth' | 'invite' | 'dashboard' | 'show'>('loading');
   const [currentShowId, setCurrentShowId] = useState<string | null>(null);
   const [timelineOpen, setTimelineOpen] = useState(true);
 
@@ -127,8 +130,8 @@ export default function App() {
       // immediately when showId is null, so public viewers never open a realtime channel.
       // They get zero benefit from it (no live-edit UI, no presence display), and opening one
       // anyway would only add reconnect churn — including a reconnect-triggered reload whose
-      // role lookup doesn't know about public/token-based viewers and would resolve their
-      // currentUserRole to null instead of 'viewer'. If you ever wire this up, that path needs
+      // role lookup doesn't know about public/token-based viewers and could replace
+      // what the link gave them. If you ever wire this up, that path needs
       // to call loadPublicShow(viewToken), not loadShow(showId).
       return;
     }
@@ -143,7 +146,9 @@ export default function App() {
       return;
     }
 
-    if (showId) {
+    if (inviteToken && isSupabaseConfigured()) {
+      setView('invite'); // until it's been accepted, below
+    } else if (showId) {
       setCurrentShowId(showId);
       setView('show');
     } else {
@@ -152,26 +157,39 @@ export default function App() {
   }, [authLoading, session]);
 
   // Accept invite once authenticated
+  const acceptingInvite = useRef(false);
   useEffect(() => {
+    if (acceptingInvite.current) return; // a second try would find it already used
     if (!user || !isSupabaseConfigured()) return;
     const params = new URLSearchParams(window.location.search);
     const inviteToken = params.get('invite');
     if (!inviteToken) return;
 
-    supabase.rpc('accept_invite', { invite_token: inviteToken }).then(async ({ data, error }) => {
-      if (!error && data && !data.error && data.show_id) {
-        window.history.replaceState({}, '', `/?show=${data.show_id}`);
-        setCurrentShowId(data.show_id);
+    async function acceptInvite() {
+      const showInvite = must(await supabase.rpc('accept_invite', { invite_token: inviteToken }));
+      if (showInvite?.show_id) {
+        window.history.replaceState({}, '', `/?show=${showInvite.show_id}`);
+        setCurrentShowId(showInvite.show_id);
         setView('show');
-      } else {
-        // May be a folder invite — try the folder RPC
-        const { error: folderErr } = await supabase.rpc('accept_folder_invite', { invite_token: inviteToken });
-        if (!folderErr) {
-          window.history.replaceState({}, '', '/');
-          setView('dashboard');
-        }
+        return;
       }
-    });
+      // May be a folder invite — try the folder RPC
+      const folderInvite = must(await supabase.rpc('accept_folder_invite', { invite_token: inviteToken }));
+      if (!folderInvite?.folder_id) {
+        addToast("This invitation has expired or was already used. If you already joined, you'll find it here.", 'error');
+      }
+      window.history.replaceState({}, '', '/');
+      setView('dashboard');
+    }
+
+    acceptingInvite.current = true;
+    acceptInvite()
+      .catch(() => {
+        addToast("Couldn't open the invitation. Check your connection, then open the link again.", 'error');
+        window.history.replaceState({}, '', '/');
+        setView('dashboard');
+      })
+      .finally(() => { acceptingInvite.current = false; });
   }, [user]);
 
   // Load show when entering show view (skip for public view — loadPublicShow handles that)
@@ -243,11 +261,11 @@ export default function App() {
   const canvasHeight = height - (TOPBAR_HEIGHT + safeTop) - timelineRowHeight;
 
   if (view === 'loading') {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', background: colors.bg }}>
-        <div style={{ width: 32, height: 32, borderRadius: '50%', border: `3px solid ${colors.border}`, borderTopColor: colors.accent, animation: 'spin 0.8s linear infinite' }} />
-      </div>
-    );
+    return <FullScreenMessage loading />;
+  }
+
+  if (view === 'invite') {
+    return <FullScreenMessage loading message="Opening your invitation…" />;
   }
 
   if (view === 'auth') {
@@ -255,23 +273,36 @@ export default function App() {
   }
 
   if (view === 'dashboard') {
-    return <Dashboard onOpenShow={handleOpenShow} />;
+    return <><Dashboard onOpenShow={handleOpenShow} /><Toasts /></>;
   }
 
   if (isLoading) {
+    return <FullScreenMessage loading message="Loading show…" />;
+  }
+
+  if (loadError) {
+    const viewToken = new URLSearchParams(window.location.search).get('view');
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', background: colors.bg }}>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 32, height: 32, borderRadius: '50%', border: `3px solid ${colors.border}`, borderTopColor: colors.accent, animation: 'spin 0.8s linear infinite' }} />
-          <span style={{ color: colors.textFaint, fontSize: fontSize.md }}>Loading show…</span>
-        </div>
-      </div>
+      <>
+      <FullScreenMessage message={loadError === 'failed'
+        ? "Couldn't open this show. Check your connection and try again."
+        : viewToken
+        ? "This link doesn't work. It may have been turned off."
+        : "This show doesn't exist, or you don't have access to it."}
+      >
+        {loadError === 'failed' && (
+          <button className="btn-primary" onClick={() => viewToken ? loadPublicShow(viewToken) : currentShowId && loadShow(currentShowId)}>Try again</button>
+        )}
+        {!viewToken && <button className="btn-ghost" onClick={handleBackToDashboard}>Back to dashboard</button>}
+      </FullScreenMessage>
+      <Toasts />
+      </>
     );
   }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', overflow: 'hidden', background: colors.bg }}>
-      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} viewerOnly={isPublicView} />}
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} viewerOnly={isViewer} />}
 
       {/* Reconnecting banner */}
       {!realtimeConnected && (
@@ -286,32 +317,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Toast notifications */}
-      <div style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 999, display: 'flex', flexDirection: 'column', gap: 8, pointerEvents: 'none' }}>
-        {toasts.filter(t => !t.actions).map(toast => (
-          <div
-            key={toast.id}
-            style={{
-              background: colors.bgCard, border: `1px solid ${colors.borderMed}`,
-              borderRadius: radius.md, padding: '8px 14px',
-              fontSize: fontSize.sm, color: colors.text,
-              boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
-              display: 'flex', alignItems: 'center', gap: 8,
-              animation: 'slideInRight 0.2s ease',
-              pointerEvents: 'auto',
-            }}
-          >
-            <div style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: toast.type === 'error' ? colors.danger : toast.type === 'warning' ? colors.dangerLight : toast.type === 'success' ? colors.success : colors.accent }} />
-            {toast.message}
-            <button
-              onClick={() => removeToast(toast.id)}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.textFaint, padding: 0, marginLeft: 4, lineHeight: 1 }}
-            >
-              ×
-            </button>
-          </div>
-        ))}
-      </div>
+      <Toasts />
 
       {/* Notices that shouldn't be missed: large, and up until dealt with */}
       <div role="alert" style={{ position: 'fixed', top: 64, left: sidebarWidth + 16, right: 16, zIndex: 1000, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, pointerEvents: 'none' }}>

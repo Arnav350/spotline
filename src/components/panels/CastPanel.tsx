@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Plus, X, GripVertical } from 'lucide-react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import type { DropResult } from '@hello-pangea/dnd';
-import { useShowStore } from '../../store/showStore';
+import { useIsViewer, useShowStore } from '../../store/showStore';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
 
@@ -24,6 +24,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
     selectedItem, selectedItemIds,
     setSelectedItemIds,
   } = useShowStore();
+  const isViewer = useIsViewer();
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
 
   const sortedPerformers = [...performers].sort((a, b) => a.order_index - b.order_index);
@@ -49,12 +50,12 @@ export function CastPanel({ onClose }: CastPanelProps) {
             <span style={{ fontSize: fontSize.md, color: colors.textMuted }}>Performers
               {performers.length > 0 && <span style={{ marginLeft: 6, fontSize: fontSize.sm, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' }}>{performers.length}</span>}
             </span>
-            <button
+            {!isViewer && <button
               style={{ fontSize: fontSize.md, color: colors.accentLight, background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: spacing.xxs }}
               onClick={addPerformer}
             >
               <Plus size={13} /> Add
-            </button>
+            </button>}
           </div>
 
           <Droppable droppableId="performers">
@@ -64,7 +65,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                   const group = performerGroups.find(g => g.id === p.group_id);
                   const isSelected = selectedItemIds.includes(p.id) || (selectedItem?.type === 'performer' && selectedItem.id === p.id);
                   return (
-                    <Draggable key={p.id} draggableId={p.id} index={index}>
+                    <Draggable key={p.id} draggableId={p.id} index={index} isDragDisabled={isViewer}>
                       {dragProvided => (
                         <div
                           ref={dragProvided.innerRef}
@@ -77,7 +78,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                             ...dragProvided.draggableProps.style,
                           }}
                         >
-                          <span {...dragProvided.dragHandleProps} style={dragHandleStyle}>
+                          <span {...dragProvided.dragHandleProps} style={isViewer ? { display: 'none' } : dragHandleStyle}>
                             <GripVertical size={12} />
                           </span>
                           <button
@@ -116,12 +117,12 @@ export function CastPanel({ onClose }: CastPanelProps) {
             <span style={{ fontSize: fontSize.md, color: colors.textMuted }}>Groups
               {performerGroups.length > 0 && <span style={{ marginLeft: 6, fontSize: fontSize.sm, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' }}>{performerGroups.length}</span>}
             </span>
-            <button
+            {!isViewer && <button
               style={{ fontSize: fontSize.md, color: colors.accentLight, background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: spacing.xxs }}
               onClick={addPerformerGroup}
             >
               <Plus size={13} /> Add
-            </button>
+            </button>}
           </div>
 
           <Droppable droppableId="groups">
@@ -131,7 +132,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                   const groupPerformerIds = performers.filter(p => p.group_id === g.id).map(p => p.id);
                   const isGroupSelected = groupPerformerIds.length > 0 && groupPerformerIds.every(id => selectedItemIds.includes(id));
                   return (
-                    <Draggable key={g.id} draggableId={g.id} index={index}>
+                    <Draggable key={g.id} draggableId={g.id} index={index} isDragDisabled={isViewer}>
                       {dragProvided => (
                         <div
                           ref={dragProvided.innerRef}
@@ -145,7 +146,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                             ...dragProvided.draggableProps.style,
                           }}
                         >
-                          <span {...dragProvided.dragHandleProps} style={dragHandleStyle}>
+                          <span {...dragProvided.dragHandleProps} style={isViewer ? { display: 'none' } : dragHandleStyle}>
                             <GripVertical size={12} />
                           </span>
                           <div style={{ width: 10, height: 10, borderRadius: '50%', background: g.color, flexShrink: 0 }} />
@@ -163,7 +164,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                             <button
                               style={{ flex: 1, textAlign: 'left', fontSize: fontSize.sm, color: colors.textSecondary, background: 'transparent', border: 'none', cursor: 'pointer', padding: 0 }}
                               onClick={() => setSelectedItemIds(groupPerformerIds)}
-                              onDoubleClick={() => setEditingGroupId(g.id)}
+                              onDoubleClick={isViewer ? undefined : () => setEditingGroupId(g.id)}
                             >
                               {g.name}
                               {groupPerformerIds.length > 0 && (
@@ -171,14 +172,14 @@ export function CastPanel({ onClose }: CastPanelProps) {
                               )}
                             </button>
                           )}
-                          <button
+                          {!isViewer && <button
                             style={{ flexShrink: 0, width: 16, height: 16, background: 'transparent', border: 'none', cursor: 'pointer', color: colors.textGhost, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
                             onMouseEnter={e => (e.currentTarget.style.color = colors.danger)}
                             onMouseLeave={e => (e.currentTarget.style.color = colors.textGhost)}
                             onClick={() => deletePerformerGroup(g.id)}
                           >
                             <X size={10} />
-                          </button>
+                          </button>}
                         </div>
                       )}
                     </Draggable>
@@ -198,12 +199,12 @@ export function CastPanel({ onClose }: CastPanelProps) {
             <span style={{ fontSize: fontSize.md, color: colors.textMuted }}>Props
               {props.length > 0 && <span style={{ marginLeft: 6, fontSize: fontSize.sm, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' }}>{props.length}</span>}
             </span>
-            <button
+            {!isViewer && <button
               style={{ fontSize: fontSize.md, color: colors.accentLight, background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: spacing.xxs }}
               onClick={addProp}
             >
               <Plus size={13} /> Add
-            </button>
+            </button>}
           </div>
 
           <Droppable droppableId="props">
@@ -212,7 +213,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                 {sortedProps.map((p, index) => {
                   const isSelected = selectedItemIds.includes(p.id);
                   return (
-                    <Draggable key={p.id} draggableId={p.id} index={index}>
+                    <Draggable key={p.id} draggableId={p.id} index={index} isDragDisabled={isViewer}>
                       {dragProvided => (
                         <div
                           ref={dragProvided.innerRef}
@@ -225,7 +226,7 @@ export function CastPanel({ onClose }: CastPanelProps) {
                             ...dragProvided.draggableProps.style,
                           }}
                         >
-                          <span {...dragProvided.dragHandleProps} style={dragHandleStyle}>
+                          <span {...dragProvided.dragHandleProps} style={isViewer ? { display: 'none' } : dragHandleStyle}>
                             <GripVertical size={12} />
                           </span>
                           <button

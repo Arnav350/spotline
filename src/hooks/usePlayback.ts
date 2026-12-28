@@ -12,11 +12,13 @@ export interface LoopRange {
 // a source node is one-shot (play once, then discarded), so "pausing" means stopping it
 // and remembering the track position to start a fresh node from on resume.
 export function usePlayback() {
-  const { show, formations, setActiveFormation, audioVolume, audioMuted, setIsPlaying: setStoreIsPlaying, setAnimationState, endAnimation } = useShowStore();
+  const { addToast, show, formations, setActiveFormation, audioVolume, audioMuted, setIsPlaying: setStoreIsPlaying, setAnimationState, endAnimation } = useShowStore();
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioTime, setAudioTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
+  const [musicStatus, setMusicStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [musicAttempt, setMusicAttempt] = useState(0); // goes up to try loading again
   const animFrameRef = useRef<number>(0);
 
   const audioTimeRef = useRef(0);
@@ -186,22 +188,32 @@ export function usePlayback() {
     setAudioDuration(0);
     setAudioTime(0);
     startedAtTrackTimeRef.current = 0;
+    setMusicStatus('loading');
     if (!show?.music_url) return;
 
     let cancelled = false;
     const ctx = getCtx();
     fetch(show.music_url)
-      .then(r => r.arrayBuffer())
+      .then(r => {
+        if (!r.ok) throw new Error(`Music download failed (${r.status})`);
+        return r.arrayBuffer();
+      })
       .then(ab => ctx.decodeAudioData(ab))
       .then(buf => {
         if (cancelled) return;
         bufferRef.current = buf;
         setAudioDuration(buf.duration);
+        setMusicStatus('ready');
       })
-      .catch(err => console.error('Failed to load/decode audio', err));
+      .catch(err => {
+        if (cancelled) return;
+        console.error('Failed to load/decode audio', err);
+        setMusicStatus('failed');
+        addToast("Couldn't load the music. Press play to try again, or refresh the page.", 'error');
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [show?.music_url]);
+  }, [show?.music_url, musicAttempt]);
 
   // Release the AudioContext on unmount. Clearing the refs matters under React
   // StrictMode's dev-only mount→cleanup→mount: without it, getCtx() on the second mount
@@ -386,7 +398,10 @@ export function usePlayback() {
       setStoreIsPlaying(false);
       endAnimation();
     } else {
-      if (!bufferRef.current) return; // still loading/decoding
+      if (!bufferRef.current) {
+        if (musicStatus === 'failed') setMusicAttempt(n => n + 1);
+        return; // still loading/decoding
+      }
       const loop = loopEnabledRef.current ? loopRangeRef.current : null;
       const startAt = loop ? loop.start : audioTimeRef.current;
       setAudioTime(startAt);
@@ -446,7 +461,7 @@ export function usePlayback() {
   return {
     isPlaying, setIsPlaying,
     audioTime, setAudioTime,
-    audioDuration,
+    audioDuration, musicStatus,
     audioTimeRef, formationsRef,
     handlePlay,
     seekToTime,

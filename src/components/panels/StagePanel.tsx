@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useShowStore } from '../../store/showStore';
+import { ViewOnly } from '../ui/ViewOnly';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
 import { DEFAULT_MAX_TRANSITION_SPEED } from '../../lib/formationMetrics';
@@ -212,6 +213,7 @@ export function StagePanel({ onClose }: StagePanelProps) {
   return (
     <div>
       <PanelHeader title="Stage" onClose={onClose} />
+      <ViewOnly>
       <div style={{ padding: spacing.md, display: 'flex', flexDirection: 'column', gap: spacing.md }}>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: spacing.sm }}>
@@ -353,6 +355,7 @@ export function StagePanel({ onClose }: StagePanelProps) {
         </div>
 
       </div>
+      </ViewOnly>
     </div>
   );
 }

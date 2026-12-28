@@ -7,6 +7,7 @@ import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import InviteModal from './InviteModal';
 import HistoryMenu from './HistoryMenu';
 import { colorFromUserId } from '../lib/colors';
+import { Spinner } from './ui/Spinner';
 
 function OnlineIndicator({ others, selfName, selfColor }: {
   others: { user_id: string; name: string; color: string }[];
@@ -103,7 +104,7 @@ function OnlineIndicator({ others, selfName, selfColor }: {
 }
 
 function UserMenu({ onSignOut }: { onSignOut: () => void }) {
-  const { profile } = useAuthStore();
+  const { profile, signingOut } = useAuthStore();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -155,7 +156,8 @@ function UserMenu({ onSignOut }: { onSignOut: () => void }) {
             <div style={{ fontSize: fontSize.sm, color: colors.text, fontWeight: fontWeight.medium }}>{profile.display_name}</div>
           </div>
           <button
-            onClick={() => { onSignOut(); setOpen(false); }}
+            onClick={onSignOut}
+            disabled={signingOut}
             style={{
               display: 'flex', alignItems: 'center', gap: spacing.sm, width: '100%',
               padding: `${spacing.sm}px ${spacing.md}px`, background: 'none', border: 'none', cursor: 'pointer',
@@ -164,7 +166,7 @@ function UserMenu({ onSignOut }: { onSignOut: () => void }) {
             onMouseEnter={e => { const el = e.currentTarget as HTMLElement; el.style.color = colors.text; el.style.background = colors.bgCard; }}
             onMouseLeave={e => { const el = e.currentTarget as HTMLElement; el.style.color = colors.textSecondary; el.style.background = 'none'; }}
           >
-            <LogOut size={13} /> Sign out
+            {signingOut ? <><Spinner size={13} /> Signing out…</> : <><LogOut size={13} /> Sign out</>}
           </button>
         </div>
       )}

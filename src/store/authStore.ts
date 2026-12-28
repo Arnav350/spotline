@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { Profile } from '../lib/types';
+import { useShowStore } from './showStore';
 
 let _initialized = false;
 
@@ -10,6 +11,7 @@ interface AuthState {
   user: User | null;
   profile: Profile | null;
   loading: boolean;
+  signingOut: boolean;
 
   initialize: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<string | null>;
@@ -26,6 +28,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   profile: null,
   loading: true,
+  signingOut: false,
 
   initialize: async () => {
     if (_initialized) return;
@@ -85,8 +88,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signOut: async () => {
-    await supabase.auth.signOut();
-    set({ session: null, user: null, profile: null });
+    set({ signingOut: true });
+    const { error } = await supabase.auth.signOut();
+    set({ signingOut: false });
+    // Still signed in: a refresh would bring the session right back.
+    if (error) useShowStore.getState().addToast("Couldn't sign out. Check your connection and try again.", 'error');
+    else set({ session: null, user: null, profile: null });
   },
 
   resetPassword: async (email) => {

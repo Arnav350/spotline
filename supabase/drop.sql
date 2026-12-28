@@ -38,6 +38,12 @@ drop function if exists handle_new_user();
 drop function if exists is_show_member(uuid);
 drop function if exists is_show_owner_or_editor(uuid);
 drop function if exists is_show_owner(uuid);
+drop function if exists is_show_creator(uuid);
+drop function if exists guard_show_creator();
+drop function if exists enforce_single_show_owner();
+drop function if exists demote_other_show_owners();
+drop function if exists guard_show_folder();
+drop function if exists remove_folder_member_from_shows();
 drop function if exists accept_invite(uuid);
 drop function if exists accept_folder_invite(uuid);
 

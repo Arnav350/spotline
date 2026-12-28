@@ -147,6 +147,19 @@
     border-color: #7c3aed;
   }
 
+  .panel-input:disabled {
+    color: #aaa;
+    cursor: default;
+  }
+
+  /* Only there to lock what's inside, so it takes no part in the layout. */
+  .view-only {
+    display: contents;
+  }
+  .view-only:disabled :is(button, input, select, textarea) {
+    cursor: default !important;
+  }
+
   .panel-input::placeholder {
     color: #555;
   }

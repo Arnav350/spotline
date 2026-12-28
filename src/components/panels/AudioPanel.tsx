@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { Upload, X, Volume2, VolumeX, Plus, Music2 } from 'lucide-react';
-import { useShowStore } from '../../store/showStore';
+import { useIsViewer, useShowStore } from '../../store/showStore';
 import { bpmAt } from '../../lib/songs';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
@@ -12,6 +12,7 @@ interface AudioPanelProps {
 function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: boolean }) {
   const { audioSegments, songs, show, updateAudioSegment, deleteAudioSegment, setSelectedAudioSegment } = useShowStore();
   const seg = audioSegments.find(s => s.id === segmentId);
+  const isViewer = useIsViewer();
   const [editing, setEditing] = useState(false);
   const [nameVal, setNameVal] = useState(seg?.name ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -25,7 +26,7 @@ function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: 
     : `${seg.duration.toFixed(1)}s`;
 
   function startEdit(e: React.MouseEvent) {
-    if (!isSelected) return;
+    if (!isSelected || isViewer) return;
     e.stopPropagation();
     setNameVal(seg!.name);
     setEditing(true);
@@ -91,7 +92,7 @@ function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: 
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              cursor: isSelected ? 'text' : 'pointer',
+              cursor: isSelected && !isViewer ? 'text' : 'pointer',
             }}
             onDoubleClick={startEdit}
           >
@@ -102,7 +103,7 @@ function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: 
       </div>
 
       {/* Delete button */}
-      <button
+      {!isViewer && <button
         style={{
           flexShrink: 0,
           width: 16,
@@ -121,12 +122,13 @@ function SegmentRow({ segmentId, isSelected }: { segmentId: string; isSelected: 
         onClick={e => { e.stopPropagation(); deleteAudioSegment(seg.id); }}
       >
         <X size={11} />
-      </button>
+      </button>}
     </div>
   );
 }
 
 export function AudioPanel({ onClose }: AudioPanelProps) {
+  const isViewer = useIsViewer();
   const {
     show, uploadMusic, removeMusic, audioVolume, audioMuted, setAudioVolume, setAudioMuted,
     audioSegments, selectedAudioSegmentId, addAudioSegment,
@@ -170,14 +172,14 @@ export function AudioPanel({ onClose }: AudioPanelProps) {
                   {show.music_filename || 'Track'}
                 </div>
               </div>
-              <button
+              {!isViewer && <button
                 style={{ flexShrink: 0, width: 20, height: 20, borderRadius: radius.sm, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', border: 'none', cursor: 'pointer', color: colors.textGhost, transition: 'color 0.15s' }}
                 onMouseEnter={e => (e.currentTarget.style.color = colors.danger)}
                 onMouseLeave={e => (e.currentTarget.style.color = colors.textGhost)}
                 onClick={removeMusic}
               >
                 <X size={12} />
-              </button>
+              </button>}
             </div>
 
             <div>
@@ -199,6 +201,8 @@ export function AudioPanel({ onClose }: AudioPanelProps) {
               </div>
             </div>
           </>
+        ) : isViewer ? (
+          <div style={{ fontSize: fontSize.md, color: colors.textGhost }}>No music yet</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
             <button
@@ -234,7 +238,7 @@ export function AudioPanel({ onClose }: AudioPanelProps) {
           <span style={{ fontSize: fontSize.sm, color: colors.textFaint, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
             Segments
           </span>
-          <button
+          {!isViewer && <button
             style={{
               display: 'flex', alignItems: 'center', gap: spacing.xs,
               fontSize: fontSize.md, color: colors.accentLight,
@@ -246,7 +250,7 @@ export function AudioPanel({ onClose }: AudioPanelProps) {
             onClick={addAudioSegment}
           >
             <Plus size={12} /> Add
-          </button>
+          </button>}
         </div>
 
         <div style={{ padding: `0 ${spacing.md}px ${spacing.md}px`, display: 'flex', flexDirection: 'column', gap: spacing.xs }}>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Layers, Music, ListMusic, Users, Settings, Sparkles } from 'lucide-react';
-import { useShowStore } from '../store/showStore';
+import { useIsViewer, useShowStore } from '../store/showStore';
 import { colors, fontSize, fontWeight, radius, spacing } from '../lib/theme';
 import { FormationPanel } from './panels/FormationPanel';
 import { AudioPanel } from './panels/AudioPanel';
@@ -30,6 +30,7 @@ interface PropertyPanelProps {
 
 export default function PropertyPanel({ activePanel, onPanelChange }: PropertyPanelProps) {
   const { selectedItem, selectedItemIds } = useShowStore();
+  const isViewer = useIsViewer();
   const [hoveredPanel, setHoveredPanel] = useState<NavPanel | null>(null);
 
   useEffect(() => {
@@ -56,7 +57,7 @@ export default function PropertyPanel({ activePanel, onPanelChange }: PropertyPa
         gap: spacing.sm,
         background: colors.bgNav,
       }}>
-        {NAV_ITEMS.map(item => {
+        {NAV_ITEMS.filter(item => !isViewer || item.id !== 'ai').map(item => {
           const isActive = activePanel === item.id;
           const isHovered = hoveredPanel === item.id && !isActive;
           return (
@@ -96,7 +97,7 @@ export default function PropertyPanel({ activePanel, onPanelChange }: PropertyPa
       </div>
 
       {/* Content panel */}
-      {activePanel !== null && (
+      {activePanel !== null && !(isViewer && activePanel === 'ai') && (
         <div style={{ width: CONTENT_WIDTH, flexShrink: 0, overflowY: 'auto', background: colors.bgPanel }}>
           {activePanel === 'formation' && <FormationPanel onClose={close} />}
           {activePanel === 'audio' && <AudioPanel onClose={close} />}

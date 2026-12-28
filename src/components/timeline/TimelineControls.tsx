@@ -1,10 +1,12 @@
-import { Plus, Play, Pause, ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Repeat, Flag } from 'lucide-react';
+import { Plus, Play, Pause, ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Repeat, Flag, RotateCw } from 'lucide-react';
 import { useShowStore } from '../../store/showStore';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
+import { Spinner } from '../ui/Spinner';
 
 interface TimelineControlsProps {
   isPlaying: boolean;
   hasMusic: boolean;
+  musicStatus: 'loading' | 'ready' | 'failed';
   audioTime: number;
   audioDuration: number;
   timelineZoom: number;
@@ -21,6 +23,7 @@ interface TimelineControlsProps {
 export function TimelineControls({
   isPlaying,
   hasMusic,
+  musicStatus,
   audioTime,
   audioDuration,
   timelineZoom,
@@ -35,6 +38,8 @@ export function TimelineControls({
 }: TimelineControlsProps) {
   const { formations, activeFormationId, addFormation, addFormationAfter, addStartFormation, deleteFormation, setActiveFormation, currentUserRole } = useShowStore();
   const isViewer = currentUserRole === 'viewer';
+  const musicLoading = hasMusic && musicStatus === 'loading';
+  const musicFailed = hasMusic && musicStatus === 'failed';
 
   // The starting formation (order_index -1, see addStartFormation) is a separate, always-
   // reachable-by-id pose, not part of the time-ordered sequence startTimes/seeking use —
@@ -148,8 +153,9 @@ export function TimelineControls({
 
         <button
           onClick={onPlay}
-          disabled={!hasMusic}
-          title={hasMusic ? undefined : 'Upload music to enable playback'}
+          disabled={!hasMusic || musicLoading}
+          aria-label={musicLoading ? 'Loading music' : musicFailed ? 'Try loading the music again' : isPlaying ? 'Pause' : 'Play'}
+          title={!hasMusic ? 'Upload music to enable playback' : musicLoading ? 'Loading music…' : musicFailed ? "Couldn't load the music. Click to try again." : undefined}
           style={{
             width: 32,
             height: 32,
@@ -159,11 +165,13 @@ export function TimelineControls({
             justifyContent: 'center',
             background: colors.accentLight,
             border: 'none',
-            cursor: hasMusic ? 'pointer' : 'default',
+            cursor: musicLoading ? 'wait' : hasMusic ? 'pointer' : 'default',
             opacity: hasMusic ? 1 : 0.35,
           }}
         >
-          {isPlaying
+          {musicLoading ? <Spinner size={14} color="white" />
+            : musicFailed ? <RotateCw size={14} color="white" />
+            : isPlaying
             ? <Pause size={13} fill="white" color="white" />
             : <Play size={13} fill="white" color="white" style={{ marginLeft: 1 }} />}
         </button>

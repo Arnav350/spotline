@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Trash2, Shuffle, Copy } from 'lucide-react';
-import { useShowStore } from '../../store/showStore';
+import { useIsViewer, useShowStore } from '../../store/showStore';
+import { ViewOnly } from '../ui/ViewOnly';
 import type { TransitionEasing } from '../../lib/types';
 import { colors, fontSize, fontWeight, radius, spacing } from '../../lib/theme';
 import { PanelHeader } from '../ui/PanelHeader';
@@ -77,6 +78,7 @@ const deleteButtonStyle = {
 } as const;
 
 function PerformerEditor() {
+  const isViewer = useIsViewer();
   const {
     selectedItem, performers, performerGroups,
     updatePerformer, deletePerformer, setSelectedItem, assignPerformerToGroup,
@@ -87,6 +89,7 @@ function PerformerEditor() {
   if (!performer) return null;
 
   return (
+    <ViewOnly>
     <div style={{ borderBottom: `1px solid ${colors.border}` }}>
       <PanelHeader title="Performer" />
       <div style={{ padding: spacing.md, display: 'flex', flexDirection: 'column', gap: spacing.md }}>
@@ -125,7 +128,7 @@ function PerformerEditor() {
             </select>
           </div>
         )}
-        <button
+        {!isViewer && <button
           style={deleteButtonStyle}
           onMouseEnter={e => (e.currentTarget.style.background = colors.dangerBg)}
           onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
@@ -133,19 +136,22 @@ function PerformerEditor() {
         >
           <Trash2 size={12} />
           Delete Performer
-        </button>
+        </button>}
       </div>
     </div>
+    </ViewOnly>
   );
 }
 
 function PropEditor() {
+  const isViewer = useIsViewer();
   const { selectedItemIds, props, updateProp, deleteProp, setSelectedItemIds } = useShowStore();
   if (selectedItemIds.length !== 1 || !props.some(p => p.id === selectedItemIds[0])) return null;
   const prop = props.find(p => p.id === selectedItemIds[0]);
   if (!prop) return null;
 
   return (
+    <ViewOnly>
     <div style={{ borderBottom: `1px solid ${colors.border}` }}>
       <PanelHeader title="Prop" />
       <div style={{ padding: spacing.md, display: 'flex', flexDirection: 'column', gap: spacing.md }}>
@@ -173,7 +179,7 @@ function PropEditor() {
             <NumericInput value={prop.depth ?? prop.size ?? 2} min={0.5} step={0.5} onChange={v => updateProp(prop.id, { depth: v })} />
           </div>
         </div>
-        <button
+        {!isViewer && <button
           style={deleteButtonStyle}
           onMouseEnter={e => (e.currentTarget.style.background = colors.dangerBg)}
           onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
@@ -181,9 +187,10 @@ function PropEditor() {
         >
           <Trash2 size={12} />
           Delete Prop
-        </button>
+        </button>}
       </div>
     </div>
+    </ViewOnly>
   );
 }
 
@@ -192,6 +199,7 @@ interface FormationPanelProps {
 }
 
 export function FormationPanel({ onClose }: FormationPanelProps) {
+  const isViewer = useIsViewer();
   const {
     formations, activeFormationId, updateFormation, deleteFormation, duplicateFormation,
     setActiveFormation, selectedItem, optimizeFormationTransition,
@@ -230,6 +238,7 @@ export function FormationPanel({ onClose }: FormationPanelProps) {
       {formation ? (
         <>
           {/* Formation metadata fields */}
+          <ViewOnly>
           <div style={{ padding: spacing.md, display: 'flex', flexDirection: 'column', gap: spacing.md }}>
             <div>
               <label className="panel-label">Name</label>
@@ -251,20 +260,24 @@ export function FormationPanel({ onClose }: FormationPanelProps) {
               />
             </div>
           </div>
+          </ViewOnly>
 
           <CollapsibleSection title="Transition Easing" persistKey="formation-transition-easing">
             <div style={{ padding: `0 ${spacing.md}px` }}>
+              <ViewOnly>
               <SegmentedControl
                 options={EASING_OPTIONS}
                 value={easing}
                 onChange={v => updateFormation(formation.id, { transition_easing: v as TransitionEasing })}
               />
+              </ViewOnly>
               <div style={{ fontSize: fontSize.sm, color: colors.textFaint, marginTop: spacing.xs, fontWeight: fontWeight.medium }}>
                 {EASING_OPTIONS.find(o => o.value === easing)?.title}
               </div>
             </div>
           </CollapsibleSection>
 
+          {!isViewer && <>
           <CollapsibleSection title="Shape / Transform" persistKey="formation-shape-transform">
             <ArrangeTools />
           </CollapsibleSection>
@@ -272,11 +285,12 @@ export function FormationPanel({ onClose }: FormationPanelProps) {
           <CollapsibleSection title="Swap Dancers" persistKey="formation-swap-dancers">
             <SwapTools />
           </CollapsibleSection>
+          </>}
 
           <FormationMetrics />
 
           {/* Action buttons */}
-          <div style={{ padding: `${spacing.sm}px ${spacing.md}px ${spacing.md}px`, display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
+          {!isViewer && <div style={{ padding: `${spacing.sm}px ${spacing.md}px ${spacing.md}px`, display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
             <button
               disabled={!prevFormation}
               style={{
@@ -334,7 +348,7 @@ export function FormationPanel({ onClose }: FormationPanelProps) {
               <Trash2 size={12} />
               {isMultiSelecting ? `Delete ${selectedFormationIds.length} Selected Formations` : 'Delete Formation'}
             </button>
-          </div>
+          </div>}
         </>
       ) : (
         <div style={{ padding: `${spacing.md}px ${spacing.md}px`, fontSize: fontSize.md, color: colors.textFaint }}>

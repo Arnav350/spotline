@@ -19,7 +19,7 @@ import type {
   Song,
   ShowMemberRole,
 } from '../lib/types';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, must } from '../lib/supabase';
 import { hungarian } from '../lib/hungarian';
 import { DEFAULT_MAX_TRANSITION_SPEED } from '../lib/formationMetrics';
 import { colors } from '../lib/theme';
@@ -103,6 +103,7 @@ interface ShowState {
   setBalanceOverlay: (open: boolean) => void;
   viewMode: '2d' | '3d';
   isLoading: boolean;
+  loadError: 'failed' | 'missing' | null; // why the show couldn't be opened
   collaborators: CollaboratorState[];
   localUserId: string;
   localUserName: string;
@@ -259,14 +260,16 @@ export async function fetchAllByFormationIds<T>(table: string, formationIds: str
   const rows: T[] = [];
   let from = 0;
   while (true) {
-    const { data, error } = await supabase.from(table).select('*').in('formation_id', formationIds).order('id').range(from, from + PAGE_SIZE - 1);
-    if (error || !data) break;
+    const data = must(await supabase.from(table).select('*').in('formation_id', formationIds).order('id').range(from, from + PAGE_SIZE - 1)) ?? [];
     rows.push(...(data as T[]));
     if (data.length < PAGE_SIZE) break;
     from += PAGE_SIZE;
   }
   return rows;
 }
+
+// The database refuses changes from viewers, so there's no point sending any.
+const cannotSave = (s: ShowState) => s.currentUserRole === 'viewer' && isSupabaseConfigured();
 
 // Saves run one at a time, so an older one can't land on top of a newer one.
 let dbQueue: Promise<unknown> = Promise.resolve();
@@ -311,6 +314,31 @@ function handleSaveResult(ok: boolean) {
   if (!saveTimeout) scheduleAutoSave(useShowStore.getState(), failing ? FAILING_RETRY_MS : 2000);
 }
 
+// A save can fail because we were made a viewer, or removed, while the show was open. Retrying
+// won't help then, so go back to what's saved and say why. Returns whether that's what happened.
+async function lostEditAccess(showId: string): Promise<boolean> {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return false;
+    const member = must(await supabase.from('show_members').select('role').eq('show_id', showId).eq('user_id', session.user.id).maybeSingle());
+    const state = useShowStore.getState();
+    if ((member && member.role !== 'viewer') || state.show?.id !== showId) return false;
+    useShowStore.setState({ currentUserRole: 'viewer' });
+    if (saveTimeout) clearTimeout(saveTimeout);
+    saveTimeout = null;
+    resetSaved(state);
+    resetSaveFailures();
+    state.addToast(member
+      ? "You can only view this show now, so your last changes weren't saved."
+      : "You no longer have access to this show, so your last changes weren't saved.", 'error');
+    // Not awaited: loading waits for the save that called this to finish.
+    void state.loadShow(showId, { silent: !!member });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Deletes rows already removed from the store: from the database on the next save, and from
 // collaborators' screens now. Formation deletes have their own broadcast.
 function removeRows(key: ListKey, ids: string[]) {
@@ -327,7 +355,7 @@ function removedIds(prev: ShowState, changes: Partial<ShowState>, key: ListKey):
 }
 
 function scheduleAutoSave(state: ShowState, delay = 800) {
-  if (!state.show) return;
+  if (!state.show || cannotSave(state)) return;
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = setTimeout(() => {
     saveTimeout = null;
@@ -342,6 +370,7 @@ export function flushPendingAutoSave() {
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = null;
   const state = useShowStore.getState();
+  if (cannotSave(state)) return;
   // Skips the queue: a closing page can't wait for a save that's still running.
   if (isSupabaseConfigured()) saveChanges(state, true).then(handleSaveResult);
   else state.persistAll();
@@ -1166,6 +1195,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
   showBalanceOverlay: false,
   viewMode: '2d',
   isLoading: false,
+  loadError: null,
   collaborators: [],
   localUserId: uuidv4(),
   localUserName: 'Anonymous',
@@ -1186,7 +1216,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
   loadShow: async (showId: string, opts?: { silent?: boolean }) => {
     const silent = opts?.silent ?? false;
-    if (!silent) set({ isLoading: true });
+    if (!silent) set({ isLoading: true, loadError: null });
     if (!isSupabaseConfigured()) {
       const localData = localStorage.getItem(`show-${showId}`);
       if (localData) {
@@ -1240,12 +1270,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       // None of these depend on each other, so fire them all at once instead of one
       // round-trip at a time.
       const [
-        { data: show },
-        { data: formations },
-        { data: performers },
-        { data: props },
-        { data: audioSegsData },
-        { data: performerGroupsData },
+        showRes, formationsRes, performersRes, propsRes, audioSegsRes, performerGroupsRes,
         { data: songsData, error: songsError },
         { data: { user } },
       ] = await Promise.all([
@@ -1258,6 +1283,17 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         supabase.from('songs').select('*').eq('show_id', showId),
         supabase.auth.getUser(),
       ]);
+      // Anything missing would look like it had been deleted, so all of it has to load.
+      const show = must(showRes);
+      const formations = must(formationsRes);
+      const performers = must(performersRes);
+      const props = must(propsRes);
+      const audioSegsData = must(audioSegsRes);
+      const performerGroupsData = must(performerGroupsRes);
+      if (!show && !silent) {
+        set({ show: null, isLoading: false, loadError: 'missing' });
+        return;
+      }
 
       const formationIds = (formations || []).map(f => f.id);
       const storagePath = (show as any)?.music_storage_path;
@@ -1265,13 +1301,15 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         fetchAllByFormationIds<PerformerPosition>('performer_positions', formationIds),
         fetchAllByFormationIds<PropPosition>('prop_positions', formationIds),
         user
-          ? supabase.from('show_members').select('role').eq('show_id', showId).eq('user_id', user.id).maybeSingle().then(r => r.data)
+          ? supabase.from('show_members').select('role').eq('show_id', showId).eq('user_id', user.id).maybeSingle().then(r => must(r))
           : Promise.resolve(null),
         storagePath
           ? supabase.storage.from('audio').createSignedUrl(storagePath, 604800).then(r => r.data)
           : Promise.resolve(null),
       ]);
-      const currentUserRole: ShowMemberRole | null = memberRow?.role ?? null;
+      // Someone who isn't a member can only be here because the show has a public link. If a reload
+      // couldn't tell who we are, nothing about our role has changed.
+      const currentUserRole: ShowMemberRole | null = !user && silent ? get().currentUserRole : memberRow?.role ?? 'viewer';
 
       const sortedFormations = (formations || []).slice().sort(compareFormations);
       const performerPositions: Record<string, PerformerPosition> = {};
@@ -1298,7 +1336,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         if (get().show?.id !== showId) return;
         // Changes not in what was just loaded: save them, then load again. If they can't be
         // saved, keep them rather than replacing them, and load once they are.
-        if (hasUnsaved(get())) {
+        if (!cannotSave(get()) && hasUnsaved(get())) {
           await get().persistAll();
           if (failedSaves === 0) return await get().loadShow(showId, opts);
           reloadOnceSaved = true;
@@ -1335,29 +1373,23 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       editedByOthers.clear();
       changedByOthers.clear();
     } catch {
-      if (!silent) set({ isLoading: false });
+      if (!silent) set({ show: null, isLoading: false, loadError: 'failed' });
     }
   },
 
   loadPublicShow: async (token: string) => {
     if (!isSupabaseConfigured()) return;
-    set({ isLoading: true });
+    set({ isLoading: true, loadError: null });
     try {
-      const { data: showId } = await supabase.rpc('get_show_from_public_token', { public_token: token });
+      const { data: showId, error: tokenError } = await supabase.rpc('get_show_from_public_token', { public_token: token });
+      // 22P02: not a real token, such as a link that was cut short.
+      if (tokenError && tokenError.code !== '22P02') throw tokenError;
       if (!showId) {
-        set({ isLoading: false });
+        set({ isLoading: false, loadError: 'missing' });
         return;
       }
 
-      const [
-        { data: show },
-        { data: formations },
-        { data: performers },
-        { data: props },
-        { data: audioSegsData },
-        { data: performerGroupsData },
-        { data: songsData },
-      ] = await Promise.all([
+      const [showRes, formationsRes, performersRes, propsRes, audioSegsRes, performerGroupsRes, { data: songsData }] = await Promise.all([
         supabase.from('shows').select('*').eq('id', showId).maybeSingle(),
         supabase.from('formations').select('*').eq('show_id', showId).order('order_index'),
         supabase.from('performers').select('*').eq('show_id', showId),
@@ -1366,6 +1398,12 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
         supabase.from('performer_groups').select('*').eq('show_id', showId),
         supabase.from('songs').select('*').eq('show_id', showId),
       ]);
+      const show = must(showRes);
+      const formations = must(formationsRes);
+      const performers = must(performersRes);
+      const props = must(propsRes);
+      const audioSegsData = must(audioSegsRes);
+      const performerGroupsData = must(performerGroupsRes);
 
       const formationIds = (formations || []).map((f: any) => f.id);
       const storagePath = (show as any)?.music_storage_path;
@@ -1421,7 +1459,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
       resetSaved(null);
       resetSaveFailures();
     } catch {
-      set({ isLoading: false });
+      set({ isLoading: false, loadError: 'failed' });
     }
   },
 
@@ -1438,9 +1476,9 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     if (isSupabaseConfigured()) {
       const { data: { user } } = await supabase.auth.getUser();
       const ownerId = user?.id ?? null;
-      await supabase.from('shows').insert({ ...show, owner_id: ownerId });
+      must(await supabase.from('shows').insert({ ...show, owner_id: ownerId }));
       if (ownerId) {
-        await supabase.from('show_members').insert({ show_id: id, user_id: ownerId, role: 'owner' });
+        must(await supabase.from('show_members').insert({ show_id: id, user_id: ownerId, role: 'owner' }));
       }
     } else {
       localStorage.setItem(`show-${id}`, JSON.stringify({ show, formations: [], performers: [], props: [], performerPositions: {}, propPositions: {} }));
@@ -1448,6 +1486,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
     set({
       show,
+      loadError: null,
       formations: [],
       performers: [],
       props: [],
@@ -2969,7 +3008,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     if (actions) return;
     setTimeout(() => {
       set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
-    }, 4000);
+    }, type === 'error' ? 8000 : 4000);
   },
 
   removeToast: (id) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),
@@ -2980,7 +3019,7 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
 
   persistAll: () => enqueueSave(async () => {
     const state = get();
-    if (!state.show) return;
+    if (!state.show || cannotSave(state)) return;
     set({ isSaving: true });
 
     if (!isSupabaseConfigured()) {
@@ -3001,9 +3040,33 @@ export const useShowStore = create<ShowState & { persistAll: () => Promise<void>
     }
 
     try {
-      handleSaveResult(await saveChanges(state));
+      const ok = await saveChanges(state);
+      if (ok || !(await lostEditAccess(state.show.id))) handleSaveResult(ok);
     } finally {
       set({ isSaving: false });
     }
   }),
 }));
+
+export const useIsViewer = () => useShowStore(s => s.currentUserRole === 'viewer');
+
+// Viewers can't change a show. Stopping it here covers every button, field, drag and shortcut.
+const EDIT_ACTIONS = [
+  'updateShowTitle', 'updateShowBpm', 'updateStageConfig', 'uploadMusic', 'removeMusic',
+  'addFormation', 'addFormationAfter', 'addStartFormation', 'duplicateFormation', 'deleteFormation', 'deleteFormations',
+  'updateFormation', 'reorderFormations', 'resetFormationToPrev', 'pastePositionsToFormation', 'optimizeFormationTransition',
+  'addPerformer', 'deletePerformer', 'updatePerformer', 'reorderPerformers', 'movePerformer', 'bulkSetPerformerPositions',
+  'addProp', 'deleteProp', 'updateProp', 'reorderProps', 'moveProp',
+  'pastePerformers', 'nudgeSelected', 'setPerformerPath', 'clearPerformerPath',
+  'arrangeSelectedPerformers', 'mirrorSelectedPerformers', 'rotateSelectedPerformers', 'swapPerformersAcrossRange',
+  'addPerformerGroup', 'deletePerformerGroup', 'updatePerformerGroup', 'reorderPerformerGroups', 'assignPerformerToGroup',
+  'addAudioSegment', 'updateAudioSegment', 'deleteAudioSegment', 'reorderAudioSegments',
+  'addSongAt', 'updateSong', 'deleteSong',
+  'undo', 'redo', 'jumpToHistory',
+] as const satisfies readonly (keyof ShowState)[];
+
+const actions = useShowStore.getState() as unknown as Record<string, (...args: unknown[]) => unknown>;
+useShowStore.setState(Object.fromEntries(EDIT_ACTIONS.map(name => {
+  const action = actions[name];
+  return [name, (...args: unknown[]) => useShowStore.getState().currentUserRole === 'viewer' ? undefined : action(...args)];
+})) as Partial<ShowState>);

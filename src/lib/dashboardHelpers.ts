@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from './supabase';
+import { supabase, isSupabaseConfigured, must, mustChange } from './supabase';
 import { compareFormations } from './formationOrder';
 import { fetchAllByFormationIds } from '../store/showStore';
 import type { PerformerPosition, PropPosition, Song, ShowWithRole, ShowFolderWithRole } from './types';
@@ -48,21 +48,21 @@ export async function fetchPreviewItems(showId: string): Promise<PreviewItem[]> 
     }
   }
 
-  const { data: formations } = await supabase
+  const formations = must(await supabase
     .from('formations')
     .select('id')
     .eq('show_id', showId)
     .order('order_index', { ascending: true })
-    .limit(1);
+    .limit(1));
   if (!formations?.length) return [];
   const formationId = formations[0].id;
 
-  const [{ data: performers }, { data: perfPositions }, { data: propsList }, { data: propPositions }] = await Promise.all([
+  const [performers, perfPositions, propsList, propPositions] = (await Promise.all([
     supabase.from('performers').select('id, color, shape').eq('show_id', showId),
     supabase.from('performer_positions').select('performer_id, x, y').eq('formation_id', formationId),
     supabase.from('props').select('id, color, shape, size').eq('show_id', showId),
     supabase.from('prop_positions').select('prop_id, x, y').eq('formation_id', formationId),
-  ]);
+  ])).map(r => must<any[] | null>(r));
 
   const perfMap = new Map((performers || []).map((p: any) => [p.id, p]));
   const propMap = new Map((propsList || []).map((p: any) => [p.id, p]));
@@ -92,11 +92,11 @@ export async function fetchShows(userId: string): Promise<ShowWithRole[]> {
     return localShows;
   }
 
-  const { data } = await supabase
+  const data = must(await supabase
     .from('show_members')
     .select('role, shows(*)')
     .eq('user_id', userId)
-    .order('joined_at', { ascending: false });
+    .order('joined_at', { ascending: false }));
 
   if (!data) return [];
 
@@ -128,10 +128,10 @@ export async function fetchFolders(userId: string, knownFolderIds: string[] = []
   if (!isSupabaseConfigured() || !userId) return [];
 
   // Fetch owned folders and folder memberships in parallel
-  const [{ data: owned }, { data: memberships }] = await Promise.all([
+  const [owned, memberships] = (await Promise.all([
     supabase.from('show_folders').select('*').eq('owner_id', userId),
     supabase.from('folder_members').select('folder_id, role').eq('user_id', userId),
-  ]);
+  ])).map(r => must<any[] | null>(r));
 
   const folderMap = new Map<string, ShowFolderWithRole>();
   (owned || []).forEach((f: any) => folderMap.set(f.id, { ...f, role: 'owner' as const }));
@@ -146,10 +146,10 @@ export async function fetchFolders(userId: string, knownFolderIds: string[] = []
   ])].filter(id => !folderMap.has(id));
 
   if (idsToFetch.length > 0) {
-    const { data: sharedFolders } = await supabase
+    const sharedFolders = must(await supabase
       .from('show_folders')
       .select('*')
-      .in('id', idsToFetch);
+      .in('id', idsToFetch));
 
     (sharedFolders || []).forEach((f: any) => {
       const role = membershipMap.get(f.id) ?? 'viewer';
@@ -162,18 +162,10 @@ export async function fetchFolders(userId: string, knownFolderIds: string[] = []
   );
 }
 
-export async function duplicateShow(showId: string, userId: string, sourceTitle: string): Promise<string | null> {
-  const newShowId = crypto.randomUUID();
-
-  const [
-    { data: srcShow },
-    { data: formations },
-    { data: performers },
-    { data: props },
-    { data: audioSegments },
-    { data: performerGroups },
-    { data: songs },
-  ] = await Promise.all([
+// Copies a show to a new one with the given id and title. If any of it fails, removes the
+// unfinished copy and throws, except for the music: a copy without that is still worth having.
+export async function duplicateShow(showId: string, userId: string, newShowId: string, title: string): Promise<{ musicCopied: boolean }> {
+  const [showRes, formationsRes, performersRes, propsRes, segmentsRes, groupsRes, songsRes] = await Promise.all([
     supabase.from('shows').select('*').eq('id', showId).single(),
     supabase.from('formations').select('*').eq('show_id', showId),
     supabase.from('performers').select('*').eq('show_id', showId),
@@ -183,7 +175,14 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
     supabase.from('songs').select('*').eq('show_id', showId),
   ]);
 
-  if (!srcShow) return null;
+  const srcShow = must(showRes);
+  const formations = must(formationsRes);
+  const performers = must(performersRes);
+  const props = must(propsRes);
+  const audioSegments = must(segmentsRes);
+  const performerGroups = must(groupsRes);
+  // A database without the songs table yet has none to copy.
+  const songs = ['PGRST205', '42P01'].includes(songsRes.error?.code ?? '') ? [] : must(songsRes);
 
   const formationIdMap: Record<string, string> = {};
   const performerIdMap: Record<string, string> = {};
@@ -204,90 +203,95 @@ export async function duplicateShow(showId: string, userId: string, sourceTitle:
   // Insert show and owner membership first so storage RLS (owner check) passes for the audio copy.
   // folder_id starts null so the caller's addShowToFolder() UPDATE is a real null -> folderId
   // change, which is what fires the auto_grant_folder_members trigger.
-  const { error: showErr } = await supabase.from('shows').insert({
+  must(await supabase.from('shows').insert({
     ...srcShow,
     id: newShowId,
-    title: `Copy of ${sourceTitle}`,
+    title,
     owner_id: userId,
     folder_id: null,
     music_storage_path: null,
     music_url: null,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  });
-  if (showErr) return null;
+  }));
 
-  await supabase.from('show_members').insert({ show_id: newShowId, user_id: userId, role: 'owner' });
+  let musicPath: string | null = null;
+  let musicCopied = true;
+  try {
+    must(await supabase.from('show_members').insert({ show_id: newShowId, user_id: userId, role: 'owner' }));
 
-  const { data: srcMembers } = await supabase.from('show_members').select('user_id, role').eq('show_id', showId);
-  const otherMembers = (srcMembers || []).filter((m: any) => m.user_id !== userId);
-  if (otherMembers.length) {
-    await supabase.from('show_members').insert(
-      otherMembers.map((m: any) => ({ show_id: newShowId, user_id: m.user_id, role: m.role }))
-    );
-  }
+    const srcMembers = must(await supabase.from('show_members').select('user_id, role').eq('show_id', showId));
+    const otherMembers = (srcMembers || []).filter((m: any) => m.user_id !== userId);
+    if (otherMembers.length) {
+      must(await supabase.from('show_members').insert(
+        // A show has one owner, so the original's owner becomes an editor of the copy.
+        otherMembers.map((m: any) => ({ show_id: newShowId, user_id: m.user_id, role: m.role === 'owner' ? 'editor' : m.role }))
+      ));
+    }
 
-  // Copy audio file to a new show-scoped path so deleting one show's audio doesn't affect the other
-  const srcStoragePath = srcShow.music_storage_path as string | null | undefined;
-  if (isSupabaseConfigured() && srcStoragePath) {
-    try {
-      const { data: signedData } = await supabase.storage.from('audio').createSignedUrl(srcStoragePath, 60);
-      if (signedData?.signedUrl) {
-        const res = await fetch(signedData.signedUrl);
-        if (res.ok) {
-          const blob = await res.blob();
-          const filename = srcStoragePath.split('/').pop() ?? 'audio';
-          const destPath = `${newShowId}/${filename}`;
-          const { error: uploadErr } = await supabase.storage.from('audio').upload(destPath, blob, { upsert: true });
-          if (!uploadErr) {
-            const { data: newSigned } = await supabase.storage.from('audio').createSignedUrl(destPath, 604800);
-            await supabase.from('shows').update({ music_storage_path: destPath, music_url: newSigned?.signedUrl ?? null, music_filename: srcShow.music_filename }).eq('id', newShowId);
-          }
-        }
+    // Copy audio file to a new show-scoped path so deleting one show's audio doesn't affect the other
+    const srcStoragePath = srcShow.music_storage_path as string | null | undefined;
+    if (isSupabaseConfigured() && srcStoragePath) {
+      try {
+        const { signedUrl } = must(await supabase.storage.from('audio').createSignedUrl(srcStoragePath, 60))!;
+        const res = await fetch(signedUrl);
+        if (!res.ok) throw new Error('Could not download the music');
+        const destPath = `${newShowId}/${srcStoragePath.split('/').pop() ?? 'audio'}`;
+        must(await supabase.storage.from('audio').upload(destPath, await res.blob(), { upsert: true }));
+        musicPath = destPath;
+        const { data: newSigned } = await supabase.storage.from('audio').createSignedUrl(destPath, 604800);
+        must(await supabase.from('shows').update({ music_storage_path: destPath, music_url: newSigned?.signedUrl ?? null, music_filename: srcShow.music_filename }).eq('id', newShowId));
+      } catch (err) {
+        console.error('Failed to copy the music', err);
+        musicCopied = false;
       }
-    } catch {}
+    }
+
+    const newGroups = (performerGroups || []).map((g: any) => ({ ...g, id: groupIdMap[g.id], show_id: newShowId }));
+    const newFormations = (formations || []).map((f: any) => ({ ...f, id: formationIdMap[f.id], show_id: newShowId }));
+    const newPerformers = (performers || []).map((p: any) => ({ ...p, id: performerIdMap[p.id], show_id: newShowId, group_id: p.group_id ? (groupIdMap[p.group_id] ?? null) : null }));
+    const newProps = (props || []).map((p: any) => ({ ...p, id: propIdMap[p.id], show_id: newShowId }));
+    const newSegments = (audioSegments || []).map((s: any) => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
+    const newSongs = ((songs || []) as Song[]).map(s => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
+
+    // Insert groups first — performers.group_id is a FK referencing performer_groups
+    if (newGroups.length) must(await supabase.from('performer_groups').insert(newGroups));
+
+    await Promise.all([
+      newFormations.length ? supabase.from('formations').insert(newFormations).then(must) : null,
+      newPerformers.length ? supabase.from('performers').insert(newPerformers).then(must) : null,
+      newProps.length ? supabase.from('props').insert(newProps).then(must) : null,
+      newSegments.length ? supabase.from('audio_segments').insert(newSegments).then(must) : null,
+      newSongs.length ? supabase.from('songs').insert(newSongs).then(must) : null,
+    ]);
+
+    const newPerfPositions = perfPositions.map(pp => ({
+      ...pp,
+      id: crypto.randomUUID(),
+      performer_id: performerIdMap[pp.performer_id],
+      formation_id: formationIdMap[pp.formation_id],
+    }));
+    const newPropPositions = propPositions.map(pp => ({
+      ...pp,
+      id: crypto.randomUUID(),
+      prop_id: propIdMap[pp.prop_id],
+      formation_id: formationIdMap[pp.formation_id],
+    }));
+
+    await Promise.all([
+      newPerfPositions.length ? supabase.from('performer_positions').insert(newPerfPositions).then(must) : null,
+      newPropPositions.length ? supabase.from('prop_positions').insert(newPropPositions).then(must) : null,
+    ]);
+  } catch (err) {
+    if (musicPath) await supabase.storage.from('audio').remove([musicPath]);
+    await supabase.from('shows').delete().eq('id', newShowId);
+    throw err;
   }
 
-  const newGroups = (performerGroups || []).map((g: any) => ({ ...g, id: groupIdMap[g.id], show_id: newShowId }));
-  const newFormations = (formations || []).map((f: any) => ({ ...f, id: formationIdMap[f.id], show_id: newShowId }));
-  const newPerformers = (performers || []).map((p: any) => ({ ...p, id: performerIdMap[p.id], show_id: newShowId, group_id: p.group_id ? (groupIdMap[p.group_id] ?? null) : null }));
-  const newProps = (props || []).map((p: any) => ({ ...p, id: propIdMap[p.id], show_id: newShowId }));
-  const newSegments = (audioSegments || []).map((s: any) => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
-  const newSongs = ((songs || []) as Song[]).map(s => ({ ...s, id: crypto.randomUUID(), show_id: newShowId }));
-
-  // Insert groups first — performers.group_id is a FK referencing performer_groups
-  if (newGroups.length) await supabase.from('performer_groups').insert(newGroups);
-
-  await Promise.all([
-    newFormations.length ? supabase.from('formations').insert(newFormations) : Promise.resolve(),
-    newPerformers.length ? supabase.from('performers').insert(newPerformers) : Promise.resolve(),
-    newProps.length ? supabase.from('props').insert(newProps) : Promise.resolve(),
-    newSegments.length ? supabase.from('audio_segments').insert(newSegments) : Promise.resolve(),
-    newSongs.length ? supabase.from('songs').insert(newSongs) : Promise.resolve(),
-  ]);
-
-  const newPerfPositions = perfPositions.map(pp => ({
-    ...pp,
-    id: crypto.randomUUID(),
-    performer_id: performerIdMap[pp.performer_id],
-    formation_id: formationIdMap[pp.formation_id],
-  }));
-  const newPropPositions = propPositions.map(pp => ({
-    ...pp,
-    id: crypto.randomUUID(),
-    prop_id: propIdMap[pp.prop_id],
-    formation_id: formationIdMap[pp.formation_id],
-  }));
-
-  await Promise.all([
-    newPerfPositions.length ? supabase.from('performer_positions').insert(newPerfPositions) : Promise.resolve(),
-    newPropPositions.length ? supabase.from('prop_positions').insert(newPropPositions) : Promise.resolve(),
-  ]);
-
-  return newShowId;
+  return { musicCopied };
 }
 
-export async function addShowToFolder(showId: string, folderId: string | null, _userId: string): Promise<void> {
-  await supabase.from('shows').update({ folder_id: folderId }).eq('id', showId);
+export async function addShowToFolder(showId: string, folderId: string | null): Promise<void> {
+  await mustChange(supabase.from('shows').update({ folder_id: folderId }, { count: 'exact' }).eq('id', showId));
   // Member-granting is handled by the on_show_folder_change DB trigger
 }

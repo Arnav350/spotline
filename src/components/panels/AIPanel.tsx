@@ -24,6 +24,7 @@ export function AIPanel({ onClose }: AIPanelProps) {
   const cached = getCachedAIUsage();
   const [remaining, setRemaining] = useState<number | null>(cached?.remaining ?? null);
   const [weeklyLimit, setWeeklyLimit] = useState<number | null>(cached?.limit ?? null);
+  const [usageLoaded, setUsageLoaded] = useState(false);
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -32,6 +33,7 @@ export function AIPanel({ onClose }: AIPanelProps) {
         setRemaining(usage.remaining);
         setWeeklyLimit(usage.limit);
       }
+      setUsageLoaded(true);
     });
   }, []);
 
@@ -245,6 +247,11 @@ export function AIPanel({ onClose }: AIPanelProps) {
           </button>
         )}
 
+        {remaining === null && !loading && (
+          <p style={{ fontSize: fontSize.sm, color: colors.textFaint, margin: 0, textAlign: 'center' }}>
+            {usageLoaded ? "Couldn't check how many generations you have left" : 'Checking generations left…'}
+          </p>
+        )}
         {remaining !== null && !loading && (
           remaining === 0 ? (
             <p style={{ fontSize: fontSize.sm, fontWeight: fontWeight.bold, color: colors.textSecondary, margin: 0, textAlign: 'center' }}>
